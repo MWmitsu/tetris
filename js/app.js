@@ -3151,6 +3151,21 @@
   function tpLoadHidden() { try { const o = JSON.parse(localStorage.getItem(TP_HIDE_KEY) || "{}"); return { tpl: (o && o.tpl) || {}, form: (o && o.form) || {} }; } catch (e) { return { tpl: {}, form: {} }; } }
   function tpSaveHidden() { try { localStorage.setItem(TP_HIDE_KEY, JSON.stringify(tpHidden)); } catch (e) {} }
   let tpHidden = tpLoadHidden();
+  // v84 で「LST積み」の 8 形を別の形に差し替えた。旧い形に付けた「この形を非表示」の印（形の番号で記録）が、
+  // 同じ番号の新しい形に当たらないよう、一度だけ外す（テンプレごとの非表示と、ほかのテンプレの印はそのまま）。
+  // 「済み」の目印は新しいキーに持つ（既存のキーの形式は変えない）。
+  (function () {
+    const MARK = "tt_hidden_lst_v84";
+    try {
+      if (localStorage.getItem(MARK)) return;
+      let hit = false;
+      if (tpHidden.form && typeof tpHidden.form === "object") {
+        Object.keys(tpHidden.form).forEach(function (k) { if (k.indexOf("lst_stacking#") === 0) { delete tpHidden.form[k]; hit = true; } });
+      }
+      if (hit) tpSaveHidden();
+      localStorage.setItem(MARK, "1");
+    } catch (e) {}
+  })();
   function isTplHidden(id) { return !!(tpHidden.tpl && tpHidden.tpl[id]); }
   function isFormHidden(id, oi) { return !!(tpHidden.form && tpHidden.form[id + "#" + oi]); }
   function tpIsEditable(t) { return !!(t && (t.id === "user" || t.editable)); }
@@ -4440,7 +4455,7 @@
     // 井戸の段数は「あと何回でテトリスか」で書く（盤面の見た目の段数は T の穴の分だけ多く見えるため、n/4 だと食い違って見える）
     // 井戸は T-Spin ダブル 2 回（Q → P → Q）で 1 段ふえ、4 段で I が使える。Q0 から数えて 8 回。
     const left = L ? Math.max(0, (4 - L.b) * 2 - (L.st === "P" ? 1 : 0)) : 0;
-    if (L) setTa("連続 TSD " + L.streak + " ｜ 最高 " + LSTS.best[LSTS.level - 1] + " ｜ " +
+    if (L) setTa("連続 " + L.streak + " ｜ 最高 " + LSTS.best[LSTS.level - 1] + " ｜ " +
       (L.b >= 4 ? "I でテトリス！" : "テトリスまであと " + left + " 回"));
     lstPanelRefresh();
   }
@@ -4672,7 +4687,17 @@
   }
   function menuMove(step) {
     const items = menuFocusables(); if (!items.length) return;
-    setMenuFocus(menuIdx + step); sfx("move");
+    let to = menuIdx + step;
+    // 上下移動で、ボタンが半端な最後の行（モードが奇数個のとき 1 個だけの行）を飛び越えないようにする。
+    // 最後の行が埋まっているとき（偶数個）と 1 列表示（step=±1）は、これまでどおり。
+    const hasSm = items[items.length - 1].tagName === "SUMMARY"; // 末尾は「設定・操作」
+    const lastBtn = hasSm ? items.length - 2 : items.length - 1; // 最後のモードボタン
+    if (Math.abs(step) > 1 && lastBtn > 0) {
+      const lastTop = items[lastBtn].offsetTop;
+      if (step > 0 && menuIdx < lastBtn && to > lastBtn && items[menuIdx].offsetTop < lastTop) to = lastBtn;
+      else if (step < 0 && hasSm && menuIdx === items.length - 1 && to >= 0 && items[to].offsetTop < lastTop) to = lastBtn;
+    }
+    setMenuFocus(to); sfx("move");
   }
   function menuActivate() {
     const items = menuFocusables(); const el = items[menuIdx]; if (!el) return;
