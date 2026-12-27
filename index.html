@@ -57,6 +57,7 @@
             <p class="note">各行の「キー」「パッド」を押し、続けて割り当てたいキー/ボタンを押すと変更（キーはEscで取消）。</p>
             <div class="ctrl-map-row ctrl-map-head"><span class="cm-label">操作</span><span class="cm-btn">キー</span><span class="cm-btn">パッド</span></div>
             <div id="controls-list"></div>
+            <p id="controls-msg" class="note ctrl-msg" aria-live="polite"></p>
             <button id="btn-controls-reset" class="ctrl-btn small">デフォルトに戻す</button>
           </details>
         </div>
@@ -183,9 +184,9 @@
               </select>
             </label>
             <div id="hc-status" class="note tp-status">上の一覧からテンプレを選ぶと開始します。</div>
-            <label class="toggle"><input type="checkbox" id="set-hc-guide" checked> 🎯 目標ガイドを表示（暗記チェックはOFF・<b>G</b>キー／Joy-Con 右スティック押し込みでも切替）</label>
+            <label class="toggle"><input type="checkbox" id="set-hc-guide" checked> 🎯 目標ガイドを表示（暗記チェックはOFF<span id="tp-key-guide">・G キー／Joy-Con 右スティック押し込みでも切替</span>）</label>
             <div class="tp-legend"><span class="lg"><span class="sw sw-base"></span>土台（配置済み）</span><span class="lg"><span class="sw sw-target"></span>置く目標（薄い色）</span><span class="lg"><span class="sw sw-miss">×</span>目標の外（ミス）</span></div>
-            <p class="note">薄い色の<b>目標形</b>を組めば完成（ホールド可・<b>通常どおりライン消去あり</b>）。目標の外にはみ出すと<b>赤い×</b>と音で知らせます（止まらず継続・↩で置き直せます。その回は「ミスあり」）。R＝やり直し／<b>N</b>キー・Joy-Con <b>ZR</b>＝次の形。<b>⚠</b> の形は必要なミノを自動で決められない図で、7種ランダムで出ます。</p>
+            <p class="note">薄い色の<b>目標形</b>を組めば完成（ホールド可・<b>通常どおりライン消去あり</b>）。目標の外にはみ出すと<b>赤い×</b>と音で知らせます（止まらず継続・↩で置き直せます。その回は「ミスあり」）。<span id="tp-key-next">R＝やり直し／N キー／Joy-Con ZR＝次の形／▶＝次の形。</span><b>⚠</b> の形は必要なミノを自動で決められない図で、7種ランダムで出ます（ミス判定はしません）。完成後に自動で進む「次の形へ／ランダムな形へ」は、⚠ の形を飛ばします。</p>
             <button id="btn-tp-reset" class="ctrl-btn small">記録を消す</button>
           </div>
 

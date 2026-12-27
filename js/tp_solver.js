@@ -7,7 +7,9 @@
      pieces: [{ piece, cells:[[row,col]×4] }]  … 図を色どおりにミノへ分けた結果（盤面座標・開始時の位置）
      order:  [pieces の添字 …]                  … 実際に置ける順の一例
      types:  ["L","S","T", …]                   … その順のミノ種（＝供給するミノ列）
-     trim, clears, nodes
+     trim, clears, nodes,
+     ease:   0 | 1 | 2                           … その順の置きやすさ（下の「やさしい順を優先」）
+     easeSure: true | false                      … ease より やさしい順が無いと確かめ切れたか（探索を打ち切ったら false）
    }
    status: ok / empty（目標なし）/ label（色からミノを決められない）/ order（置ける順が無い）/
            limit（探索打ち切り）/ spawn（出現位置が塞がっている）
@@ -16,6 +18,12 @@
      - 出現位置から ←→・↓・左右回転（SRSの壁蹴りつき）だけで、その位置まで動かせる（180°回転は使わない）
      - その位置で下に落ちない（＝ハードドロップで固定できる）
      - 置いたあとのライン消去と、それに伴う残りの目標のずれも同じ規則で進める
+
+   やさしい順を優先（順は ease の小さいものから探す。Tスピンの枠に入れる T＝屋根つきの T だけは、どの段階でも回転入れを認める）:
+     ease 0 … どのミノも「向きを決めて、上から落とすだけ」で置ける順
+     ease 1 … 加えて「向きを決めたあと、←→↓ だけで屋根の下へ横から滑り込ませる」置き方を使う順
+     ease 2 … T 以外のミノにも、下で回す・壁蹴りで入れる置き方が要る順
+   ミノの出し方（reorder のランダム順）も、解析で決まった ease の範囲から選ぶ。
 */
 window.TT_TPSOLVE = (function () {
   "use strict";
@@ -153,18 +161,44 @@ window.TT_TPSOLVE = (function () {
   function sidx(rot, px, py) { return (rot * PX_N + (px + PX_OFF)) * PY_N + (py + PY_OFF); }
   function inRange(px, py) { return px + PX_OFF >= 0 && px + PX_OFF < PX_N && py + PY_OFF >= 0 && py + PY_OFF < PY_N; }
   // 近道: 出現位置で向きを合わせ → 横へ → まっすぐ落とすだけで届くか（大半の置き方はこれで決まる）
+  // 出現位置のまま、蹴りなしで g.rot の向きにできるか
+  function turnAtSpawn(grid, piece, rot) {
+    const s = E.spawnState(piece);
+    if (rot === 0) return true;
+    const mid = (rot === 2) ? 1 : rot;
+    if (E.collide(grid, piece, mid, s.px, s.py)) return false;
+    if (rot === 2 && E.collide(grid, piece, 2, s.px, s.py)) return false;
+    return true;
+  }
   function straight(grid, piece, g) {
     const s = E.spawnState(piece);
     if (g.py < s.py) return false;
-    if (g.rot !== 0) {
-      const mid = (g.rot === 2) ? 1 : g.rot;
-      if (E.collide(grid, piece, mid, s.px, s.py)) return false;          // 蹴りなしで回れること
-      if (g.rot === 2 && E.collide(grid, piece, 2, s.px, s.py)) return false;
-    }
+    if (!turnAtSpawn(grid, piece, g.rot)) return false;
     const step = (g.px > s.px) ? 1 : -1;
     for (let x = s.px; x !== g.px; x += step) if (E.collide(grid, piece, g.rot, x + step, s.py)) return false;
     for (let y = s.py; y < g.py; y++) if (E.collide(grid, piece, g.rot, g.px, y + 1)) return false;
     return true;
+  }
+  // 出現位置で向きを決めたあと、←→↓ だけ（途中で回さない）で届くか＝屋根の下へ横から滑り込ませる置き方
+  function slide(grid, piece, g) {
+    const s = E.spawnState(piece);
+    if (g.py < s.py || !turnAtSpawn(grid, piece, g.rot)) return false;
+    const seen = new Uint8Array(PX_N * PY_N);
+    const q = [s.px, s.py];
+    seen[(s.px + PX_OFF) * PY_N + (s.py + PY_OFF)] = 1;
+    let head = 0;
+    while (head < q.length) {
+      const px = q[head++], py = q[head++];
+      if (px === g.px && py === g.py) return true;
+      for (let k = 0; k < 3; k++) {
+        const nx = px + (k === 0 ? -1 : k === 1 ? 1 : 0), ny = py + (k === 2 ? 1 : 0);
+        if (!inRange(nx, ny)) continue;
+        const idx = (nx + PX_OFF) * PY_N + (ny + PY_OFF);
+        if (seen[idx] || E.collide(grid, piece, g.rot, nx, ny)) continue;
+        seen[idx] = 1; q.push(nx, ny);
+      }
+    }
+    return false;
   }
   function reach(grid, piece, goals) {
     const s = E.spawnState(piece);
@@ -195,11 +229,19 @@ window.TT_TPSOLVE = (function () {
     return false;
   }
   // いまの盤面で、このセル集合にミノを置けるか（置けるなら固定する状態を返す）
-  function placeable(grid, piece, cells, counter) {
+  // tier: 0=上から落とすだけ / 1=横から滑り込ませるまで / 2（省略時）=下で回す・壁蹴りも使う
+  function placeable(grid, piece, cells, counter, tier) {
     for (let i = 0; i < 4; i++) { const r = cells[i][0], c = cells[i][1]; if (r < 0 || r >= ROWS || c < 0 || c >= COLS || grid[r][c]) return null; }
     const cand = statesFor(piece, cells).filter(function (s) { return E.collide(grid, piece, s.rot, s.px, s.py + 1); }); // 下に落ちない
     if (!cand.length) return null;
     if (counter) counter.n++;
+    if (tier === 0 || tier === 1) {
+      const s = E.spawnState(piece);
+      if (E.collide(grid, piece, s.rot, s.px, s.py)) return null;
+      for (let i = 0; i < cand.length; i++) if (straight(grid, piece, cand[i])) return cand[i];
+      if (tier === 1) for (let i = 0; i < cand.length; i++) if (slide(grid, piece, cand[i])) return cand[i];
+      return null;
+    }
     return reach(grid, piece, cand) ? cand[0] : null;
   }
 
@@ -226,8 +268,10 @@ window.TT_TPSOLVE = (function () {
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; }
     return a;
   }
-  function searchOrder(grid0, pieces, rand, counter, limit) {
+  // tier: 屋根つきの T 以外のミノに認める置き方（placeable の tier。省略時は 2）
+  function searchOrder(grid0, pieces, rand, counter, limit, tier) {
     const n = pieces.length, late = lateT(pieces, grid0);
+    if (tier !== 0 && tier !== 1) tier = 2;
     const failed = {}, placed = [], order = [];
     for (let i = 0; i < n; i++) placed.push(false);
     let cleared = false, over = false;
@@ -248,7 +292,7 @@ window.TT_TPSOLVE = (function () {
       for (let ci = 0; ci < cands.length; ci++) {
         if (counter.n > limit) { over = true; return false; }
         const i = cands[ci];
-        const st = placeable(grid, pieces[i].piece, cells[i], counter);
+        const st = placeable(grid, pieces[i].piece, cells[i], counter, late[i] ? 2 : tier);
         if (!st) continue;
         const g = E.cloneGrid(grid);
         E.lock(g, pieces[i].piece, st.rot, st.px, st.py);
@@ -286,7 +330,8 @@ window.TT_TPSOLVE = (function () {
   function fail(status, extra, model) {
     return { ok: false, status: status, why: extra || WHY[status], pieces: [], order: [], types: [], trim: model ? model.trim : 0, clears: false, nodes: 0 };
   }
-  // rows: form.grid。opts.rand: 乱数（指定すると毎回ちがう有効順。省略時は決まった順）
+  // rows: form.grid。opts.rand: 乱数（指定すると毎回ちがう有効順。省略時は決まった順）／opts.limit: 探索の上限／
+  // opts.quick: 置ける順があるかだけを調べる（やさしい順は探さない）
   function analyze(rows, opts) {
     const model = build(rows);
     if (!model.targets.length) return fail("empty", "", model);
@@ -297,40 +342,63 @@ window.TT_TPSOLVE = (function () {
     if (spawnBlocked(model.grid)) return fail("spawn", "", model);
     const segs = segment(model.targets, fullRows(model), MAX_SEG);
     if (!segs.length) return fail("label", "", model);
-    const counter = { n: 0 }, rand = opts && opts.rand, limit = (opts && opts.limit) || NODE_LIMIT;
-    let over = false;
-    for (let s = 0; s < segs.length; s++) {
-      const res = searchOrder(model.grid, segs[s], rand, counter, limit);
-      if (res.ok) {
-        return { ok: true, status: "ok", why: "", pieces: segs[s], order: res.order,
-          types: res.order.map(function (i) { return segs[s][i].piece; }),
-          trim: model.trim, clears: res.clears, nodes: counter.n };
+    const rand = opts && opts.rand, limit = (opts && opts.limit) || NODE_LIMIT, quick = !!(opts && opts.quick);
+    let nodes = 0;
+    // 段階 tier の置き方だけで組める順を、ミノ分けの候補を順に試して探す
+    function pass(tier) {
+      const counter = { n: 0 };
+      let hit = null, over = false;
+      for (let s = 0; s < segs.length; s++) {
+        const res = searchOrder(model.grid, segs[s], rand, counter, limit, tier);
+        if (res.ok) { hit = { seg: segs[s], res: res }; break; }
+        if (res.over) { over = true; break; }
       }
-      if (res.over) { over = true; break; }
+      nodes += counter.n;
+      return { hit: hit, over: over };
     }
-    const f = fail(over ? "limit" : "order", "", model); f.nodes = counter.n; return f;
+    // まず「置ける順があるか」を、回転入れも含めて調べる（無ければここで終わり）
+    const any = pass(2);
+    if (!any.hit) { const f = fail(any.over ? "limit" : "order", "", model); f.nodes = nodes; return f; }
+    // 次に、やさしい順（ease 0 → 1）を探す。見つかればそちらを採る。
+    // opts.quick（一覧の ⚠ 用の下調べ）では探さない。その結果は easeSure=false なので、形を開くときに解析し直すこと。
+    let found = any.hit, ease = 2, sure = !quick;
+    for (let tier = 0; tier <= 1 && !quick; tier++) {
+      const p = pass(tier);
+      if (p.hit) { found = p.hit; ease = tier; break; }
+      if (p.over) sure = false;
+    }
+    return { ok: true, status: "ok", why: "", pieces: found.seg, order: found.res.order,
+      types: found.res.order.map(function (i) { return found.seg[i].piece; }),
+      trim: model.trim, clears: found.res.clears, nodes: nodes, ease: ease, easeSure: sure };
   }
-  // 解析済みの形について、別の（ランダムな）有効順を作る。失敗したら元の順を返す。
+  function easeOf(res) { return (res && (res.ease === 0 || res.ease === 1)) ? res.ease : 2; }
+  // 解析済みの形について、別の（ランダムな）有効順を作る。置きやすさは解析結果と同じ段階（ease）の中から選ぶ。
+  // 失敗したら元の順を返す。
   function reorder(rows, base, rand) {
     if (!base || !base.ok) return base ? base.order.slice() : [];
     const model = build(rows);
-    const res = searchOrder(model.grid, base.pieces, rand || Math.random, { n: 0 }, REORDER_LIMIT);
+    const res = searchOrder(model.grid, base.pieces, rand || Math.random, { n: 0 }, REORDER_LIMIT, easeOf(base));
     return res.ok ? res.order : base.order.slice();
   }
-  // 検算: 解析結果の順に実エンジンで固定していき、最後に目標がすべて埋まるか（app.js の完成判定と同じ数え方）
-  function verify(rows, res) {
+  // 検算: 解析結果の順に実エンジンで固定していき、最後に目標がすべて埋まるか（app.js の完成判定と同じ数え方）。
+  // 各手が、解析結果の置きやすさ（ease）の範囲で置けることも確かめる。order を渡すと、その順（reorder の結果など）で確かめる。
+  function verify(rows, res, order) {
     if (!res || !res.ok) return { ok: false, why: "未解析" };
+    const ord = Array.isArray(order) ? order : res.order;
+    if (ord.length !== res.pieces.length) return { ok: false, why: "順の長さが違います" };
     const model = build(rows);
+    const late = lateT(res.pieces, model.grid), tier = easeOf(res);
     let grid = model.grid;
     let cells = res.pieces.map(function (p) { return p.cells; });
     let remaining = model.targets.length, done = false;
-    for (let t = 0; t < res.order.length; t++) {
-      const i = res.order[t], p = res.pieces[i];
-      const st = placeable(grid, p.piece, cells[i], null);
+    for (let t = 0; t < ord.length; t++) {
+      const i = ord[t], p = res.pieces[i];
+      if (!p) return { ok: false, why: "手順 " + (t + 1) + " の番号が不正です" };
+      const st = placeable(grid, p.piece, cells[i], null, late[i] ? 2 : tier);
       if (!st) return { ok: false, why: "手順 " + (t + 1) + "（" + p.piece + "）が置けません" };
       E.lock(grid, p.piece, st.rot, st.px, st.py);
       remaining -= 4;
-      if (t === res.order.length - 1) done = (remaining === 0);
+      if (t === ord.length - 1) done = (remaining === 0);
       const cl = E.clearLines(grid); grid = cl.grid;
       if (cl.cleared > 0) {
         cells = cells.map(function (cs, j) {
@@ -375,8 +443,34 @@ window.TT_TPSOLVE = (function () {
     // 8) そろわない行はまたげない
     r = analyze(["JJ________", "J_________", "XXXX_XXXXX", "JXXXXXXXXX"]);
     check("nosplit", !r.ok, r.status);
+    // 9) やさしい順を優先: J を先に置くと O は横から滑り込ませるしかないが、O → J なら落とすだけで組める
+    const easy = ["_JJ_______", "_JOO______", "_JOO______"];
+    r = analyze(easy);
+    check("ease0", r.ok && r.ease === 0 && r.easeSure === true && r.types.join("") === "OJ" && verify(easy, r).ok, r);
+    for (let k = 0; k < 6 && r.ok; k++) { // ランダム順も同じ段階（落とすだけ）の中から出る
+      let sd = k * 7 + 1;
+      const ro = reorder(easy, r, function () { sd = (sd * 9301 + 49297) % 233280; return sd / 233280; });
+      check("ease0_reorder" + k, ro.map(function (i) { return r.pieces[i].piece; }).join("") === "OJ" && verify(easy, r, ro).ok, ro);
+    }
+    // 10) 屋根が土台のとき: 落とすだけでは入らず、横から滑り込ませる（ease 1）
+    const tuck = ["_XX_______", "_XOO______", "_XOO______"];
+    r = analyze(tuck);
+    check("ease1", r.ok && r.ease === 1 && verify(tuck, r).ok, r);
+    // 11) T 以外のミノを下で回して入れるしかない形（ease 2）: 縦の I を、屋根の下で横向きに回して入れる
+    const spin = ["XXXX_XXXXX", "IIII_XXXXX"];
+    r = analyze(spin);
+    check("ease2", r.ok && r.ease === 2 && verify(spin, r).ok, r);
+    // 12) 屋根つきの T（Tスピンの枠）は、やさしい順（ease 0）のままでも回転入れを認める
+    r = analyze(tsd);
+    check("tsd_ease", r.ok && r.ease === 0, r);
+    // 13) 下調べ（quick）は「組めるかどうか」だけを返す（やさしい順は未確認＝easeSure false）。組めない理由は本解析と同じ
+    r = analyze(easy, { quick: true });
+    check("quick_ok", r.ok && r.easeSure === false && verify(easy, r).ok, r);
+    r = analyze(["SS________"], { quick: true });
+    check("quick_label", !r.ok && r.status === "label", r);
     return { ok: fails.length === 0, fails: fails };
   }
 
-  return { analyze: analyze, reorder: reorder, verify: verify, build: build, segment: segment, reach: reach, statesFor: statesFor, selfTest: selfTest, WHY: WHY };
+  return { analyze: analyze, reorder: reorder, verify: verify, build: build, segment: segment, reach: reach, statesFor: statesFor,
+    placeable: placeable, straight: straight, slide: slide, selfTest: selfTest, WHY: WHY };
 })();
