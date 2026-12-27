@@ -1168,7 +1168,16 @@
       lines: G.lines, pieces: G.pieces, pcs: G.pcs, tspins: G.tspins, cycles: G.cycles,
       lastRotation: G.lastRotation, lastKick: G.lastKick, lastClearLabel: G.lastClearLabel,
       stepIndex: G.stepIndex, mistake: G.mistake, over: G.over,
+      // モード固有の状態（Undoで一緒に戻す）。新モードの状態もここに足す。
+      score: G.score, combo: G.combo, b2b: G.b2b, // Ultra: スコア/REN/Back-to-Back
+      // テンプレ練習: 目標ガイド・土台キー・完成フラグ。更新時は必ず新しい配列/オブジェクトに
+      // 差し替える（setupHoneycupBoard / hcShiftAfterClear）ので参照のままでよい。
+      hcTarget: G.hcTarget, hcTargetKey: G.hcTargetKey, hcPrefillKey: G.hcPrefillKey, hcDone: G.hcDone,
     };
+  }
+  // 時間制モード（40LINE / Ultra / 最適化20秒）か
+  function isTimedMode() {
+    return G.mode === "sprint" || G.mode === "ultra" || (G.mode === "finesse" && G.finesseTimed);
   }
   function pushHistory() {
     G.history.push(snapshot());
@@ -1176,12 +1185,26 @@
   }
   function undo() {
     if (G.history.length === 0) return;
+    // 時間制モードは終了後（完走・時間切れ・ゲームオーバー）に戻せない。
+    // 戻せると計測が止まったまま続行でき、40LINEのベストが0分00秒00で保存されてしまう。
+    if (isTimedMode() && (G.timedDone || G.over)) return;
     const s = G.history.pop();
     G.grid = s.grid; G.active = s.active; G.hold = s.hold; G.canHold = s.canHold;
     G.bag = s.bag; G.queue = s.queue;
     G.lines = s.lines; G.pieces = s.pieces; G.pcs = s.pcs; G.tspins = s.tspins; G.cycles = s.cycles;
     G.lastRotation = s.lastRotation; G.lastKick = s.lastKick; G.lastClearLabel = s.lastClearLabel;
     G.stepIndex = s.stepIndex; G.mistake = s.mistake; G.over = s.over;
+    if (s.score !== undefined) { G.score = s.score; G.combo = s.combo; G.b2b = s.b2b; }
+    if (G.mode === "honeycup" && s.hcTarget !== undefined) {
+      G.hcTarget = s.hcTarget; G.hcTargetKey = s.hcTargetKey; G.hcPrefillKey = s.hcPrefillKey; G.hcDone = s.hcDone;
+    }
+    // 戻したミノは出現位置から置き直せるようにする（スナップショットは着地位置で撮られるため、
+    // そのままだと置き直せず、重力ONでは即再固定される）。出現位置が塞がっているときだけ元の位置。
+    if (G.active && G.mode !== "template") {
+      const sp = E.spawnState(G.active.piece);
+      if (!E.collide(G.grid, sp.piece, sp.rot, sp.px, sp.py)) G.active = sp;
+      G.lastRotation = false;
+    }
     if (G.mode === "template") {
       // fsteps は盤面・ミノ・目標をその手の出現状態から作り直す（stale な active/lastRotation を残さない）
       if (tplType() === "fsteps") { setFStep(s.stepIndex); return; }
@@ -1336,14 +1359,27 @@
     }
   }
   function softDrop() { if (!tryMove(0, 1) && settings.gravity) {/*lock handled by gravity*/} }
+  // ミノのいずれかのセルの真上（同じ列の上方）に固定ブロックがあるか＝真上からは落とせない位置か
+  function pieceRoofed(a) {
+    const cells = E.absCells(a.piece, a.rot, a.px, a.py);
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i][1];
+      for (let r = cells[i][0] - 1; r >= 0; r--) if (G.grid[r] && G.grid[r][c]) return true;
+    }
+    return false;
+  }
   function hardDrop() {
     startTimerIfNeeded();
     if (!G.active || G.over) return;
     const a = G.active;
     // ハードドロップは「設置」操作。直前の回転(lastRotation)はT-Spin判定のため保持する。
-    // 落下距離で消すと、浮いた状態から決めるTST/T-Spinトリプル系が検出されなくなる
+    // 落下距離で一律に消すと、浮いた状態から決めるTST/T-Spinトリプル系が検出されなくなる
     // （T-Spinは3-cornerルールで最終位置にて判定する）。
+    // ただし「空中で回してそのまま真下に落としただけ」（着地点の真上がすべて空＝回転なしでも
+    // 落とせる場所）は回転入れではないので解除する。壁際に縦で置いたTがMini扱いになるのを防ぐ。
+    const y0 = a.py;
     a.py = E.dropY(G.grid, a.piece, a.rot, a.px, a.py);
+    if (a.py !== y0 && G.lastRotation && !pieceRoofed(a)) G.lastRotation = false;
     sfx("drop");
     lockPiece();
   }
@@ -1591,6 +1627,8 @@
     G.buildSlot = null;
     G.finesseInputs = 0; G.finessePieces = 0; G.finessePerfect = 0; G.finesseAttempts = 0; G._finPiece = null;
     G.finesseTimed = false; G.timerStart = null; G.timedDone = false; G.sprintGoal = SPRINT_GOAL; // タイムアタック状態
+    G.finished = false; // 正常終了（完走・時間切れ）。盤面の表示を「ゲームオーバー」と分ける
+    G._finFeedback = null; // 最適化: 直前の正誤メッセージ（問題文の先頭に付けて残す）
     G.score = 0; G.combo = -1; G.b2b = false; // Ultraスコア状態（REN/Back-to-Back）
     G.hcTarget = null; G.hcTargetKey = null; G.hcPrefillKey = null; G.hcDone = false; // はちみつ砲練習状態
     setTa(""); // ライブ表示クリア（フリー/テンプレ等では非表示。各モード開始時に再設定）
@@ -1732,9 +1770,16 @@
   }
   function bestKey(mode) { return mode === "sprint" ? "tt_sprint_best_ms" : mode === "ultra" ? "tt_ultra_best_n" : "tt_opt20_best_n"; }
   function lastKey(mode) { return mode === "sprint" ? "tt_sprint_last_ms" : mode === "ultra" ? "tt_ultra_last_n" : "tt_opt20_last_n"; }
-  function loadBest(mode) { try { const v = localStorage.getItem(bestKey(mode)); return v == null ? null : Number(v); } catch (e) { return null; } }
+  // 記録の読込。壊れた値と、40LINEの 0 以下のタイム（旧版の不具合で保存され得た 0分00秒00）は「記録なし」扱い。
+  function recValue(mode, v) {
+    if (v == null) return null;
+    const n = Number(v);
+    if (!isFinite(n) || (mode === "sprint" && n <= 0)) return null;
+    return n;
+  }
+  function loadBest(mode) { try { return recValue(mode, localStorage.getItem(bestKey(mode))); } catch (e) { return null; } }
   function saveBest(mode, val) { try { localStorage.setItem(bestKey(mode), String(val)); } catch (e) {} }
-  function loadLast(mode) { try { const v = localStorage.getItem(lastKey(mode)); return v == null ? null : Number(v); } catch (e) { return null; } }
+  function loadLast(mode) { try { return recValue(mode, localStorage.getItem(lastKey(mode))); } catch (e) { return null; } }
   function saveLast(mode, val) { try { localStorage.setItem(lastKey(mode), String(val)); } catch (e) {} }
   // 記録の表示文字列（前回＝最新, ベスト）。値が無ければ "—"。
   function sprintRecLine() {
@@ -1766,7 +1811,13 @@
   function finishSprint() {
     const now = (typeof performance !== "undefined" ? performance.now() : 0);
     const ms = G.timerStart != null ? (now - G.timerStart) : 0;
-    G.timedDone = true; G.active = null; G.over = true; G.targetCells = null;
+    G.timedDone = true; G.finished = true; G.active = null; G.over = true; G.targetCells = null;
+    if (!(G.timerStart != null && ms > 0)) {
+      // 計測されていない完走は記録しない（0分00秒00 をベストに残さない）
+      sfx("perfect"); setTa("🏁 計測なし");
+      flashHint("🏁 40ライン クリア（タイムは計測されていません）。リセット(R)でもう一度。", false);
+      render(); return;
+    }
     const prev = loadBest("sprint");
     const newRec = (prev == null || ms < prev);
     saveLast("sprint", ms);            // 最新記録は毎回保存
@@ -1788,7 +1839,7 @@
     render();
   }
   function finishUltra() {
-    G.timedDone = true; G.active = null; G.over = true; G.targetCells = null;
+    G.timedDone = true; G.finished = true; G.active = null; G.over = true; G.targetCells = null;
     const n = G.score || 0;
     const prev = loadBest("ultra");
     const newRec = (prev == null || n > prev);
@@ -1820,13 +1871,14 @@
     if (G.chain) G.chain.on = false;
     G.mode = "finesse"; G.template = null; resetCommon();
     G.finesseTimed = true;
+    // 開始案内は最初の問題文の先頭に付ける（以前は案内が問題文を上書きし、1問目の最適手が読めなかった）
+    G._finFeedback = { text: "20秒で何問正解できるか！最初のミノを動かすと計測開始。" + opt20RecLine(), bad: false };
     newFinesseTarget(); // 目標と最適手ヒントを設定（updateFinesseStatus）
     modeLabel.textContent = "最適化 20秒チャレンジ";
     setTa("⏱ 残り" + padL((OPT20_MS / 1000).toFixed(1), 4) + "秒  正解 0");
-    flashHint("20秒で何問正解できるか！最初のミノを動かすと計測開始。　" + opt20RecLine(), false);
   }
   function finishFinesse20() {
-    G.timedDone = true; G.active = null; G.over = true; G.targetCells = null;
+    G.timedDone = true; G.finished = true; G.active = null; G.over = true; G.targetCells = null;
     const n = G.finessePerfect, miss = Math.max(0, G.finesseAttempts - G.finessePerfect);
     const prev = loadBest("opt20");
     const newRec = (prev == null || n > prev);
@@ -1932,7 +1984,7 @@
     return pl.inputs.map(function (t) { return FIN_INPUT_DISP[t] || t; }).join("、");
   }
   function spawnFinessePiece() {
-    clearHeld(); // 押しっぱなしのキーが次の問題に漏れて勝手に動くのを防ぐ
+    clearHeld(true); // 押しっぱなしの方向が次の問題に漏れて勝手に動くのを防ぐ（パッドも一度離すまで無視）
     G.active = E.spawnState(G._finPiece);
     G.canHold = false; G.lastRotation = false;
     G.finesseInputs = 0;
@@ -1968,11 +2020,14 @@
     const opt = finessePlacementActions(pl);
     const orientStr = (pl.orient && pl.orient !== "—") ? "・向き[" + pl.orient + "]" : "";
     const leftCol = G.targetCells ? cellsMinCol(G.targetCells) : pl.leftmost_col; // 着地から再算出（表示の正確性）
+    // 直前の正誤（✓/✗）を先頭に付けて、次に置くまで残す（以前は直後の問題文で上書きされ一度も読めなかった）
+    const fb = G._finFeedback;
     flashHint(
+      (fb ? fb.text + " ｜ " : "") +
       "【" + G._finPiece + "ミノ" + orientStr + "】黄色の形へ最少入力で（左端列 " + leftCol + "）。" +
       "最適 " + opt + " アクション。最適手: " + finesseOptInputStr(pl) +
       " → ハードドロップ" + (hk ? "(" + hk + ")" : "") + "。",
-      false
+      !!(fb && fb.bad)
     );
   }
   function startFinesse() {
@@ -1998,18 +2053,19 @@
       G.finessePerfect++; G.finessePieces++; G.pieces++;
       sfx("perfect");
       updateFinesseLabel();
-      flashHint("✓ 完璧！ " + used + " アクション（最適 " + opt + "）。次の問題へ ▶", false);
-      newFinesseTarget();
+      G._finFeedback = { text: "✓ 完璧！ " + used + " アクション", bad: false };
+      newFinesseTarget(); // updateFinesseStatus が「✓…｜次の問題文」を表示する
       return;
     }
-    // 不正解（向き/位置違い or 入力過多）→ 正解手を提示し、同じ問題で再挑戦
+    // 不正解（向き/位置違い or 入力過多）→ 理由を先頭に出し、同じ問題（最適手つき）で再挑戦
     sfx("wrong");
     updateFinesseLabel();
+    // 文は ✓ のときと同じくらいの長さにする（ヒント欄の行数が変わると、スマホでは直下のタッチボタンが上下にずれる）
     const why = placedRight
-      ? ("入力が多い：あなた " + used + " / 最適 " + opt + " アクション")
-      : "形・向き・位置が目標と違います";
-    flashHint("✗ " + why + "。正解: " + finesseOptInputStr(pl) + " → ハードドロップ（最適 " + opt + " アクション）。同じ問題でもう一度！", true);
-    respawnFinesse();
+      ? ("入力が多い（" + used + "／最適 " + opt + "）")
+      : "位置か向きが違います";
+    G._finFeedback = { text: "✗ " + why + "。もう一度", bad: true };
+    respawnFinesse(); // updateFinesseStatus が「✗…｜同じ問題文（最適手つき）」を表示する
   }
 
   // ===== テンプレ練習（tetrismaps版 New/コレクション / field型ビルド） =====
@@ -2047,16 +2103,42 @@
     }
     return { prefill: prefill, target: target };
   }
+  // どのミノかが出現位置で土台に当たるか
+  function hcSpawnBlocked(grid) {
+    for (let i = 0; i < E.ORDER.length; i++) {
+      const s = E.spawnState(E.ORDER[i]);
+      if (E.collide(grid, s.piece, s.rot, s.px, s.py)) return true;
+    }
+    return false;
+  }
   function setupHoneycupBoard() {
-    const form = tpForms()[hcPracIdx]; if (!form) return;
+    const form = tpForms()[hcPracIdx];
+    // 形の切替では必ず盤面状態を作り直す（ゲームオーバー解除・スタッツ0）。
+    // 以前はゲームオーバー後に形を替えても G.over が残り、Rを押すまで動かせなかった。
+    G.over = false; G.active = null;
+    G.lines = 0; G.pieces = 0; G.tspins = 0; G.pcs = 0;
+    G.lastRotation = false; G.lastKick = 0; G.lastClearLabel = "";
     G.grid = E.emptyGrid();
+    G.bag = []; G.queue = []; G.hold = null; G.canHold = true; G.history = [];
+    G.hcDone = false; G.hcTrimRows = 0;
+    if (!form) {
+      // 表示できる形が無い（すべて非表示など）。空の盤面で操作だけはできる状態にする。
+      G.hcTarget = []; G.hcTargetKey = {}; G.hcPrefillKey = {};
+      ensureQueue(6); spawnFromQueue();
+      updateHoneycupStatus();
+      flashHint("表示できる形がありません。「非表示の管理」から復元するか、別のテンプレを選んでください。", true);
+      render(); return;
+    }
     const pc = hcSetupCells(form);
     for (let i = 0; i < pc.prefill.length; i++) { const p = pc.prefill[i]; G.grid[p[0]][p[1]] = HC_GRAY; }
+    // 土台が出現位置を塞ぐ形（TSTタワーなど）は、塞いでいる最上段の土台だけ空けて始める
+    // （そのままだと選んだ瞬間にゲームオーバーになる）。目標セルは動かさない。
+    let trim = 0;
+    while (trim < 4 && hcSpawnBlocked(G.grid)) { for (let c = 0; c < COLS; c++) if (G.grid[trim][c] === HC_GRAY) G.grid[trim][c] = null; trim++; }
+    G.hcTrimRows = trim;
     G.hcTarget = pc.target;
     G.hcTargetKey = {}; for (let i = 0; i < pc.target.length; i++) G.hcTargetKey[pc.target[i][0] + "," + pc.target[i][1]] = pc.target[i][2];
-    G.hcPrefillKey = {}; for (let i = 0; i < pc.prefill.length; i++) G.hcPrefillKey[pc.prefill[i][0] + "," + pc.prefill[i][1]] = 1;
-    G.hcDone = false;
-    G.bag = []; G.queue = []; G.hold = null; G.canHold = true; G.history = [];
+    G.hcPrefillKey = {}; for (let i = 0; i < pc.prefill.length; i++) { if (pc.prefill[i][0] < trim) continue; G.hcPrefillKey[pc.prefill[i][0] + "," + pc.prefill[i][1]] = 1; }
     ensureQueue(6); spawnFromQueue();
     updateHoneycupStatus();
     render();
@@ -2077,7 +2159,7 @@
     let lastCat = null;
     for (let i = 0; i < TP_TEMPLATES.length; i++) {
       const t = TP_TEMPLATES[i];
-      if (isTplHidden(t.id)) continue; // 非表示テンプレはスキップ
+      if (!tplSelectable(t)) continue; // 非表示テンプレ・全形を非表示にしたテンプレはスキップ（選ぶと盤面が空で固まるため）
       const cat = tpCategoryOf(t);
       if (cat !== lastCat) {
         const h = document.createElement("div");
@@ -2125,7 +2207,9 @@
   }
   function honeycupRandomForm() {
     const n = tpForms().length; if (!n) return;
-    hcPracIdx = Math.floor(Math.random() * n);
+    let i = Math.floor(Math.random() * n);
+    if (n > 1 && i === hcPracIdx) i = (i + 1 + Math.floor(Math.random() * (n - 1))) % n; // 直前と同じ形は引かない
+    hcPracIdx = i;
     if (G.mode !== "honeycup") { startHoneycup(); return; }
     setupHoneycupBoard();
   }
@@ -2183,6 +2267,8 @@
         for (let i = 0; i < pages.length; i++) { const g = tpBoardToGrid(setupPageBoard(pages[i])); if (tpGridHasColored(g) && tpGridColored(g) % 4 === 0) grids.push(g); }
       } else {
         const res = window.TT_FUMEN.toTargetField(str);
+        // デコーダが返した本当の原因を表示する（以前は常に「置くミノが含まれていません」になっていた）
+        if (res && res.error) { flashHint("テト譜の解釈に失敗しました: " + res.error, true); return; }
         const g = tpBoardToGrid(res && res.field); if (tpGridHasColored(g)) grids.push(g);
       }
     } catch (e) { flashHint("テト譜の解釈に失敗しました: " + ((e && e.message) || e), true); return; }
@@ -2203,12 +2289,17 @@
     if (ta) ta.value = "";
   }
   function clearUserForms() {
-    tpSaveUserForms([]);
     const idx = (function () { for (let i = 0; i < TP_TEMPLATES.length; i++) if (TP_TEMPLATES[i].id === "user") return i; return -1; })();
+    const n = idx >= 0 ? TP_TEMPLATES[idx].forms.length : tpLoadUserForms().length;
+    if (!n) { flashHint("取込フォームはありません。", false); return; }
+    if (!confirm("取込フォーム " + n + " 件をすべて削除します。元に戻せません。よろしいですか？")) return;
+    const cur = tpCurTemplate(); // 選択中のテンプレ（削除で番号がずれても同じテンプレを選び直す）
+    tpSaveUserForms([]);
     if (idx >= 0) TP_TEMPLATES.splice(idx, 1);
-    if (tpTmpl >= TP_TEMPLATES.length) tpTmpl = 0;
-    hcPracIdx = 0; buildTemplateList();
-    if (G.mode === "honeycup") startHoneycup();
+    const ni = cur ? TP_TEMPLATES.indexOf(cur) : -1;
+    if (ni >= 0) tpTmpl = ni; else { tpTmpl = firstVisibleTpl(); hcPracIdx = 0; }
+    buildTemplateList();
+    if (G.mode === "honeycup") { if (ni >= 0) updateHoneycupStatus(); else startHoneycup(); }
     flashHint("取込フォームを全消去しました。", false);
   }
 
@@ -2228,7 +2319,9 @@
   function isFormHidden(id, oi) { return !!(tpHidden.form && tpHidden.form[id + "#" + oi]); }
   function tpIsEditable(t) { return !!(t && (t.id === "user" || t.editable)); }
   function findTpById(id) { for (let i = 0; i < TP_TEMPLATES.length; i++) if (TP_TEMPLATES[i].id === id) return TP_TEMPLATES[i]; return null; }
-  function firstVisibleTpl() { for (let i = 0; i < TP_TEMPLATES.length; i++) if (!isTplHidden(TP_TEMPLATES[i].id)) return i; return 0; }
+  // 表示できるテンプレ（非表示でなく、見える形が1つ以上ある）か
+  function tplSelectable(t) { return !!t && !isTplHidden(t.id) && tpVisibleEntries(t).length > 0; }
+  function firstVisibleTpl() { for (let i = 0; i < TP_TEMPLATES.length; i++) if (tplSelectable(TP_TEMPLATES[i])) return i; return 0; }
   function visIndexOf(t, oi) { const v = tpVisibleEntries(t); for (let i = 0; i < v.length; i++) if (v[i].oi === oi) return i; return 0; }
   // 自作テンプレをTP_TEMPLATESへ反映（再読込: 既存editableを除去して入れ直す）
   function tpLoadCustomIntoList() {
@@ -2385,7 +2478,11 @@
   function edRotate() { ED.rot = (ED.rot + 1) % 4; edUpdateRotLabel(); }
   function edUpdateRotLabel() { const el = $("btn-ed-rot"); if (el) el.textContent = "向き " + (ED.rot + 1) + "/4"; }
   function edShow(on) {
-    ED.open = on; const m = $("tpl-modal"); if (m) m.style.display = on ? "" : "none";
+    ED.open = on; const m = $("tpl-modal");
+    // 閉じるとき、名前/メモ欄に残ったフォーカスを外す（古いブラウザでは非表示の入力欄にフォーカスが残り、
+    // 「文字入力中」と判定されてゲームのキーが効かなくなるため）
+    if (!on && m) { const ae = document.activeElement; if (ae && ae !== document.body && m.contains(ae)) { try { ae.blur(); } catch (e) {} } }
+    if (m) m.style.display = on ? "" : "none";
     if (!on) { ED._painting = false; if (typeof pad !== "undefined" && pad) { pad.prev = {}; pad._plusPrev = false; pad._plusConsumed = true; } }
   }
   function edBuildBrushes() {
@@ -2514,8 +2611,17 @@
     tplIds.forEach(function (id) { const t = findTpById(id); html += '<div class="io-row"><span class="note" style="flex:1;margin:0">テンプレ: ' + tpEscape(t ? t.title : id) + '</span><button class="ctrl-btn small" data-rt="' + tpEscape(id) + '">復元</button></div>'; });
     formKeys.forEach(function (k) { const id = k.split("#")[0]; const t = findTpById(id); const n = parseInt(k.split("#")[1], 10) + 1; html += '<div class="io-row"><span class="note" style="flex:1;margin:0">形: ' + tpEscape(t ? t.title : id) + ' #' + n + '</span><button class="ctrl-btn small" data-rf="' + tpEscape(k) + '">復元</button></div>'; });
     box.innerHTML = html; box.style.display = ""; box._shown = true;
-    const rts = box.querySelectorAll("[data-rt]"); for (let i = 0; i < rts.length; i++) rts[i].addEventListener("click", function () { delete tpHidden.tpl[this.getAttribute("data-rt")]; tpSaveHidden(); buildTemplateList(); tplManageHidden(); tplManageHidden(); flashHint("テンプレを再表示しました。", false); });
-    const rfs = box.querySelectorAll("[data-rf]"); for (let i = 0; i < rfs.length; i++) rfs[i].addEventListener("click", function () { delete tpHidden.form[this.getAttribute("data-rf")]; tpSaveHidden(); buildFormJump(); buildTemplateList(); tplManageHidden(); tplManageHidden(); flashHint("形を再表示しました。", false); });
+    const rts = box.querySelectorAll("[data-rt]"); for (let i = 0; i < rts.length; i++) rts[i].addEventListener("click", function () { delete tpHidden.tpl[this.getAttribute("data-rt")]; tpSaveHidden(); buildTemplateList(); tplManageHidden(); tplManageHidden(); if (G.mode === "honeycup" && tpCurOrig() < 0) startHoneycup(); flashHint("テンプレを再表示しました。", false); });
+    const rfs = box.querySelectorAll("[data-rf]"); for (let i = 0; i < rfs.length; i++) rfs[i].addEventListener("click", function () {
+      // 復元で見える形の並びが変わるので、いま開いている形（元の番号）を選び直す（選択がずれないように）
+      const cur = tpCurTemplate(), curOi = tpCurOrig();
+      delete tpHidden.form[this.getAttribute("data-rf")]; tpSaveHidden();
+      if (cur && curOi >= 0) hcPracIdx = visIndexOf(cur, curOi);
+      buildFormJump(); buildTemplateList(); tplManageHidden(); tplManageHidden();
+      // 表示できる形が無い状態（空盤面）から復元したときは、盤面ごと作り直す
+      if (G.mode === "honeycup") { if (curOi < 0) startHoneycup(); else updateHoneycupStatus(); }
+      flashHint("形を再表示しました。", false);
+    });
   }
   // ツールバーのラベルを現テンプレの編集可否で出し分け
   function updateTplToolbar() {
@@ -2540,6 +2646,7 @@
     const line2parts = [];
     if (form.pieces) line2parts.push("使用ミノ: " + form.pieces);
     if (form.comment) line2parts.push(form.comment);
+    if (G.hcTrimRows) line2parts.push("※出現位置を塞ぐ土台の上" + G.hcTrimRows + "段を空けています");
     if (el) el.textContent = line1 + (line2parts.length ? "\n" + line2parts.join("　") : "");
     modeLabel.textContent = "テンプレ練習：" + t.title + "（" + (hcPracIdx + 1) + "/" + tpForms().length + "）";
   }
@@ -2548,10 +2655,12 @@
     if (G.chain) G.chain.on = false;
     G.mode = "honeycup"; G.template = null; resetCommon();
     if (!(tpTmpl >= 0 && tpTmpl < TP_TEMPLATES.length)) tpTmpl = 0;
+    // 選択中のテンプレが非表示／見える形が無いときは、表示できる最初のテンプレへ
+    if (!tplSelectable(TP_TEMPLATES[tpTmpl])) { tpTmpl = firstVisibleTpl(); hcPracIdx = 0; }
     if (!(hcPracIdx >= 0 && hcPracIdx < tpForms().length)) hcPracIdx = 0;
     buildFormJump(); // 現テンプレの形ジャンプ選択肢を再構築
     setupHoneycupBoard();
-    flashHint("灰=土台(配置済み)。薄い色の目標形を組めば完成（ライン消去あり・失敗しても継続可）。一覧でテンプレ、形セレクタや◀▶で配置を切替。", false);
+    if (tpForms()[hcPracIdx]) flashHint("灰=土台(配置済み)。薄い色の目標形を組めば完成（ライン消去あり・失敗しても継続可）。一覧でテンプレ、形セレクタや◀▶で配置を切替。", false);
   }
   function honeycupNext(d) { // 形(form)切替
     const n = tpForms().length; if (!n) return;
@@ -2785,7 +2894,8 @@
       bctx.fillStyle = "rgba(0,0,0,0.6)";
       bctx.fillRect(0, 0, boardCv.width, boardCv.height);
       bctx.fillStyle = "#fff"; bctx.font = "bold 28px system-ui"; bctx.textAlign = "center";
-      bctx.fillText("ゲームオーバー", boardCv.width / 2, boardCv.height / 2 - 10);
+      // 完走・時間切れ（正常終了）は「ゲームオーバー」と区別する
+      bctx.fillText(G.finished ? "フィニッシュ！" : "ゲームオーバー", boardCv.width / 2, boardCv.height / 2 - 10);
       bctx.font = "16px system-ui";
       bctx.fillText("リセットで再開", boardCv.width / 2, boardCv.height / 2 + 20);
       bctx.textAlign = "left";
@@ -2854,9 +2964,13 @@
     held.move = { dir: dir, start: performance.now(), last: performance.now(), fired: false };
   }
   // 押下中の入力状態をクリア（リセット/モード切替/フィネス次問で、押しっぱなしの暴走を防ぐ）
-  function clearHeld() {
+  // waitRelease=true: いまパッドで入れている方向だけを「一度離す（または反対へ倒す）まで」無視する
+  // （最適化の次の問題で、入れっぱなしの方向が新しい押下として数えられ1マス動くのを防ぐ）。
+  // 方向を入れていなければ何も止めないので、置いた直後に新しく入れた方向はそのまま効く。
+  // キーボードは元々押し直すまで反応しないので同じ挙動になる。
+  function clearHeld(waitRelease) {
     held.move = null; held.left = false; held.right = false; held.soft = null;
-    if (pad) pad.moveDir = 0;
+    if (pad) { pad.moveDir = 0; if (waitRelease) pad.blockDir = pad.rawDir || 0; }
   }
   function inputLoop(now) {
     try {
@@ -2874,7 +2988,7 @@
       // ゲームパッド(Joy-Con等)
       pollGamepad(now);
       // gravity（自由のみ。テンプレ・最適化・タイムアタックは自動落下しない）
-      if (settings.gravity && G.active && !G.over && G.mode === "free") { // pc_freeは重力なし(PC前に積みすぎないため)
+      if (settings.gravity && G.active && !G.over && G.mode === "free" && appView === "game") { // メニュー表示中は落とさない
         if (now - G.lastGravity >= settings.gravityMs) {
           if (!tryMove(0, 1)) { hardDropNoExtend(); }
           G.lastGravity = now;
@@ -2944,6 +3058,8 @@
   const pad = {
     enabled: true, connected: false, id: "",
     moveDir: 0, moveStart: 0, moveLast: 0, moveFired: false, softLast: 0,
+    rawDir: 0,   // いま実際に入っている左右（-1/0/1。メニュー・エディタ中も更新）
+    blockDir: 0, // 持ち越しとして無視している方向（0=なし）
     prev: {}, // エッジ検出用（前フレームの押下状態）
   };
   function padOn(gp, spec) {
@@ -2973,7 +3089,10 @@
     pad.connected = !!gp;
     if (gp) pad.id = gp.id;
     if (was !== pad.connected) updateGamepadStatus();
-    if (!gp) { pad.moveDir = 0; return; }
+    if (!gp) { pad.moveDir = 0; pad.rawDir = 0; return; }
+    // いま入っている左右（メニュー・エディタ中も読んでおく。clearHeld(true) が「持ち越している方向」を知るため）
+    const lf = padOn(gp, PAD_MAP.left), rt = padOn(gp, PAD_MAP.right);
+    pad.rawDir = (lf && !rt) ? -1 : ((rt && !lf) ? 1 : 0);
 
     // パッドのボタン割り当て取得中：新たに押されたボタンを採用
     if (capturePadAction) {
@@ -2998,9 +3117,9 @@
     if (appView === "menu") { pollMenu(gp, now); return; }
 
     // 横移動（キーボードと同じ DAS/ARR）
-    const lf = padOn(gp, PAD_MAP.left), rt = padOn(gp, PAD_MAP.right);
-    let dir = 0;
-    if (lf && !rt) dir = -1; else if (rt && !lf) dir = 1;
+    let dir = pad.rawDir;
+    // clearHeld(true) の時点で入っていた方向だけ、離すか反対へ倒すまで入力なし扱い（次の問題への持ち越しを防ぐ）
+    if (pad.blockDir) { if (dir === pad.blockDir) dir = 0; else pad.blockDir = 0; }
     if (dir !== pad.moveDir) {
       pad.moveDir = dir;
       if (dir !== 0) {
@@ -3016,12 +3135,13 @@
     if (padOn(gp, PAD_MAP.soft)) {
       if (now - (pad.softLast || 0) >= Math.max(15, settings.arr)) { tryMove(0, 1); pad.softLast = now; }
     }
-    // 単発アクション（押した瞬間に1回）
-    padEdge(gp, "hard", PAD_MAP.hard, hardDrop);
+    // 単発アクション（押した瞬間に1回）。同じフレームに重なったときは ホールド→回転→ハードドロップ の順
+    // （ハードドロップを先に処理すると、回転/ホールドが次のミノに掛かってしまう）。
+    padEdge(gp, "hold", PAD_MAP.hold, holdPiece);
     padEdge(gp, "cw", PAD_MAP.cw, function () { tryRotate(1); });
     padEdge(gp, "ccw", PAD_MAP.ccw, function () { tryRotate(-1); });
     padEdge(gp, "rot180", PAD_MAP.rot180, function () { tryRotate180(); });
-    padEdge(gp, "hold", PAD_MAP.hold, holdPiece);
+    padEdge(gp, "hard", PAD_MAP.hard, hardDrop);
     padEdge(gp, "undo", PAD_MAP.undo, undo);
     // ＋ボタン: タップ=リセット / 長押し(700ms)=メニューへ戻る
     const plusOn = padOn(gp, PAD_MAP.reset);
@@ -3097,6 +3217,27 @@
     else if (act === "undo") undo();
     else if (act === "reset") doReset();
   }
+  // 文字を打ち込む要素にフォーカスがあるか（チェックボックス・セレクト・ボタンは含めない）
+  function isTextEntry(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    if (el.tagName === "TEXTAREA") return true;
+    if (el.tagName === "INPUT") {
+      return !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/.test(String(el.type || "text").toLowerCase());
+    }
+    return false;
+  }
+  // ウィンドウを離れたら押しっぱなし状態を解除（keyup を取りこぼして動き続けるのを防ぐ）
+  window.addEventListener("blur", function () { clearHeld(); });
+  document.addEventListener("visibilitychange", function () { if (document.hidden) clearHeld(); });
+  // ゲーム画面のセレクト/チェックボックスは、変更後にフォーカスを外してキー操作をゲームへ戻す
+  document.addEventListener("change", function (e) {
+    const t = e.target;
+    if (appView !== "game" || !t || !t.tagName) return;
+    if (t.tagName === "SELECT" || (t.tagName === "INPUT" && /^(checkbox|radio)$/.test(String(t.type).toLowerCase()))) {
+      try { t.blur(); } catch (err) {}
+    }
+  });
   window.addEventListener("keydown", function (e) {
     // パッド割り当て取得中に Esc → 取得モード解除（ゲームパッドが止まったままになるのを防ぐ）
     if (capturePadAction && e.key === "Escape") {
@@ -3121,19 +3262,25 @@
     if (ED.open) { if (handleEditorKey(e)) return; }
     // メニュー画面：矢印=移動 / Enter・Space=決定（設定の入力欄にフォーカス中は通常動作を優先）
     if (appView === "menu" && handleMenuKey(e)) return;
-    // ゲーム中：Esc または M でメニューへ戻る（入力欄フォーカス中は除外）
-    if (appView === "game" && (e.key === "Escape" || e.key === "m" || e.key === "M")) {
-      const ae = document.activeElement;
-      if (!(ae && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName))) { e.preventDefault(); showMenu(); return; }
-    }
+    // メニュー表示中は、ゲーム操作キーを裏のゲームに届けない（Rで裏のゲームが再開する等を防ぐ）
+    if (appView !== "game") return;
+    // 文字入力中（テト譜欄・JSON欄・名前欄）はブラウザの通常動作に任せる（Backspace・Ctrl+C・文字キー）
+    if (isTextEntry(document.activeElement)) return;
+    // ゲーム中：Esc または M でメニューへ戻る（Cmd+M などの修飾キー付きはブラウザ/OS のショートカットなので除く）
+    const noMod = !e.metaKey && !e.ctrlKey && !e.altKey;
+    if (e.key === "Escape" || (noMod && (e.key === "m" || e.key === "M"))) { e.preventDefault(); showMenu(); return; }
     // テンプレ練習：G キーで目標ガイドの表示/非表示を切替（暗記チェック用）
-    if (G.mode === "honeycup" && (e.key === "g" || e.key === "G")) {
-      const ae = document.activeElement;
-      if (!(ae && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName))) { e.preventDefault(); toggleHcGuide(); return; }
-    }
+    if (noMod && G.mode === "honeycup" && (e.key === "g" || e.key === "G")) { e.preventDefault(); toggleHcGuide(); return; }
+    // 修飾キー付きの組み合わせ（Cmd+R・Alt+← など）はブラウザのショートカットとして通す。
+    // ただし、その修飾キー自体がゲーム操作に割り当てられている場合（既定: Ctrl=左回転）は同時押しとして扱う。
+    if ((e.metaKey && e.key !== "Meta" && !actionForKey("Meta")) ||
+        (e.ctrlKey && e.key !== "Control" && !actionForKey("Control")) ||
+        (e.altKey && e.key !== "Alt" && !actionForKey("Alt"))) return;
     const act = actionForKey(e.key);
     // 横/ソフトはDAS/ARRで処理。その他は1押下=1回にするためブラウザのキーリピートは無視。
-    if (e.repeat) { if (act === "left" || act === "right" || act === "soft") e.preventDefault(); return; }
+    // リピート分も既定動作は止める（止めないと、フォーカスの残ったボタンが Space 長押しで押されたり、
+    // 長押しでページがスクロールしたりする）。
+    if (e.repeat) { if (act) e.preventDefault(); return; }
     if (!act) return;
     e.preventDefault();
     doKeyAction(act);
@@ -3173,7 +3320,10 @@
     // 進行中のタイマー類を止めて待機状態へ
     if (G.chain) G.chain.on = false;
     G.over = true; G.active = null;
+    clearHeld(); // 押しっぱなしの移動/ソフトドロップをメニューへ持ち越さない
     const m = $("view-menu"), g = $("view-game");
+    // ゲーム画面の入力欄（テト譜欄など）にフォーカスを残したままメニューへ戻らない
+    if (g) { const ae = document.activeElement; if (ae && ae !== document.body && g.contains(ae)) { try { ae.blur(); } catch (e) {} } }
     if (g) g.style.display = "none";
     if (m) m.style.display = "";
     pad.prev = {}; menuNav.dir = "";
@@ -3430,6 +3580,7 @@
   }
   function bindToggle(id, key) {
     const el = $(id);
+    if (!el) return; // 画面から外した設定（旧「ヒント」「テンプレ自動反復」など）は何もしない
     el.checked = settings[key];
     el.addEventListener("change", function () { settings[key] = el.checked; render(); });
   }
@@ -3524,6 +3675,7 @@
   buildUI();
   startFree();        // ゲーム状態を初期化（メニュー背後で待機。モード選択で再スタート）
   appView = "menu";   // 起動直後はメニュー画面（startFree後に明示）
+  G.over = true; G.active = null; // メニューの裏ではゲームを進めない（showMenu と同じ待機状態）
   setMenuFocus(0);    // メニューの初期フォーカス
   requestAnimationFrame(inputLoop);
 
@@ -3557,6 +3709,8 @@
     finishUltra: function () { return finishUltra(); },
     scoreTest: function (spin, lines, isPC) { ultraAddScore(spin, lines, !!isPC); return { score: G.score, b2b: G.b2b, combo: G.combo }; },
     tick: function () { return updateTimedDisplay(typeof performance !== "undefined" ? performance.now() : 0); },
+    // ゲームパッド処理を1回だけ進める（検証用。時刻を引数で渡せるので、画面が裏にあっても確認できる）
+    padPoll: function (now) { pollGamepad(now); return { moveDir: pad.moveDir, rawDir: pad.rawDir, blockDir: pad.blockDir, connected: !!pad.connected }; },
   };
   // テンプレ練習 検証用フック（無害）
   window.__HC2 = {
