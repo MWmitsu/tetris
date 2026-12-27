@@ -325,6 +325,8 @@ html { overflow-y: scroll; }
   #board { width: 100%; max-width: 360px; height: auto; }
   .board-wrap { display: block; }
   .tp-flash { font-size: 30px; }
+  /* 最適化モード: ヒント欄の高さを4行ぶんに固定（文の行数が変わるたびに、直下のタッチボタンが上下にずれるのを防ぐ） */
+  .fin-mode .hint { min-height: 90px; }
   .touchpad {
     display: grid;
     grid-template-columns: repeat(5, 1fr);

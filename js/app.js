@@ -2011,21 +2011,30 @@
   function finCfgSave() {
     try { localStorage.setItem(FIN_CFG_KEY, JSON.stringify({ v: 1, ans: FIN_CFG.ans, sel: FIN_CFG.sel, off: Object.keys(FIN_CFG.off) })); } catch (e) {}
   }
-  let FIN_STATS = {};
-  (function () {
+  function finStatsLoad() {
+    const out = {};
     try {
       const o = JSON.parse(localStorage.getItem(FIN_STATS_KEY) || "null");
-      if (!o || typeof o !== "object" || !o.p || typeof o.p !== "object") return;
+      if (!o || typeof o !== "object" || !o.p || typeof o.p !== "object") return out;
       Object.keys(o.p).forEach(function (id) {
         const r = o.p[id];
         if (!Array.isArray(r)) return;
         const n = Math.floor(Number(r[0])), ok = Math.floor(Number(r[1]));
         if (!isFinite(n) || !isFinite(ok) || n <= 0) return; // 壊れた行は捨てる
-        FIN_STATS[id] = [n, Math.min(n, Math.max(0, ok)), Math.max(0, Number(r[2]) || 0), Math.floor(Number(r[3])) || 0];
+        out[id] = [n, Math.min(n, Math.max(0, ok)), Math.max(0, Number(r[2]) || 0), Math.floor(Number(r[3])) || 0];
       });
     } catch (e) {}
-  })();
+    return out;
+  }
+  let FIN_STATS = finStatsLoad();
   function finStatsSave() { try { localStorage.setItem(FIN_STATS_KEY, JSON.stringify({ v: 1, p: FIN_STATS })); } catch (e) {} }
+  // 同じサイトを別の画面（タブ・インストール版）でも開いているとき、そちらの保存・消去を取り込む
+  // （取り込まないと、古い画面が次に1問置いたときに成績を丸ごと上書きしてしまう）
+  window.addEventListener("storage", function (e) {
+    if (e.key !== FIN_STATS_KEY && e.key !== null) return;
+    FIN_STATS = finStatsLoad();
+    try { finPanelRefresh(); } catch (err) {}
+  });
   function finToday() { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); }
   // 初回の結果だけを記録する（やり直しは数えない）
   function finRecord(id, ok, ms) {
@@ -2095,8 +2104,14 @@
       const done = (rd.review ? "復習" : "一巡") + "完了（初回正解 " + rd.ok + " / " + rd.ids.length + "）";
       const again = rd.missed.length > 0;
       const ids = again ? finShuffle(rd.missed.slice()) : finShuffle(pool.map(function (q) { return q.id; }));
+      const nMiss = ids.length;
+      // 復習が「たったいまやり直した1問」だけのとき: 答えを見た直後の正解が初回正解に数えられないよう、別の問題を1問はさむ
+      if (again && ids.length === 1 && ids[0] === last) {
+        const others = pool.filter(function (q) { return q.id !== last; });
+        if (others.length) ids.unshift(others[Math.floor(Math.random() * others.length)].id);
+      }
       rd = G._finRound = { sig: sig, ids: ids, pos: 0, missed: [], ok: 0, review: again };
-      const note = "🎉 " + done + "。" + (again ? "ミスした " + ids.length + " 問を復習します" : "次の一巡へ");
+      const note = "🎉 " + done + "。" + (again ? "ミスした " + nMiss + " 問を復習します" + (ids.length > nMiss ? "（別の 1 問をはさみます）" : "") : "次の一巡へ");
       if (G._finFeedback) G._finFeedback.text += "　" + note; else G._finFeedback = { text: note, bad: false };
     }
     // 周の変わり目で同じ問題が続かないようにする
@@ -2151,13 +2166,28 @@
   // 長押しの自動移動1回ぶん（e は押下時の記録。moved=false は壁で止まった）
   function finLogDas(e, moved) {
     if (!e) return;
-    e.das = true;
-    if (moved && G.active) { e.moved++; e.rot = G.active.rot; e.px = G.active.px; e.py = G.active.py; }
-    else e.hit = true;
+    const log = G._finLog || [];
+    const at = log.lastIndexOf(e);
+    let t = e;
+    if (at >= 0 && at < log.length - 1) {
+      // この押下のあとに回転が記録されている＝横を押したまま回した。回転後の自動移動は、
+      // 元の押下に足さず「押したまま」の記録として回転の後ろに並べる（最適手と同じ文に見えるのを防ぐ）。
+      const last = log[log.length - 1];
+      if (last.carry && last.owner === e) t = last;
+      else if (log.slice(at + 1).some(function (x) { return x.k !== "L" && x.k !== "R"; })) {
+        if (!(moved && G.active)) return; // 回転後は動いていない（壁で止まっている）→ 記録するものなし
+        t = { k: e.k, carry: true, owner: e, das: true, hit: false, moved: 0, src: e.src, rot: 0, px: 0, py: 0 };
+        log.push(t);
+      }
+    }
+    t.das = true;
+    if (moved && G.active) { t.moved++; t.rot = G.active.rot; t.px = G.active.px; t.py = G.active.py; }
+    else t.hit = true;
   }
   function finLogRot(kind) { if (!G._finLog) G._finLog = []; G._finLog.push({ k: kind }); }
   const FIN_TOK_SHORT = {
     TAP_L: "←", TAP_R: "→", DAS_L: "←長押し", DAS_R: "→長押し", PART_L: "←長押し(途中)", PART_R: "→長押し(途中)",
+    HOLD_L: "←(押したまま)", HOLD_R: "→(押したまま)",
     ROT_CW: "右回転", ROT_CCW: "左回転", ROT_180: "180°回転",
   };
   function finTokStr(toks, max) {
@@ -2173,6 +2203,7 @@
       const e = log[i];
       if (e.k === "L" || e.k === "R") {
         if (e.free && !e.moved) continue; // キーの持ち替えで再開しただけで、動かなかった分は見せない
+        if (e.carry) { out.push("HOLD_" + e.k); continue; } // 押したまま回転したあとの自動移動（入力数には数えない）
         if (!e.das) { out.push("TAP_" + e.k); continue; }
         const atWall = e.hit || E.collide(G.grid, piece, e.rot, e.px + (e.k === "L" ? -1 : 1), e.py);
         out.push((atWall ? "DAS_" : "PART_") + e.k);
@@ -2187,6 +2218,7 @@
   }
   function finCount(a, t) { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] === t) n++; return n; }
   function finIsRot(t) { return t.indexOf("ROT_") === 0; }
+  function finIsHold(t) { return t.indexOf("HOLD_") === 0; }
   function finRotStr(O) {
     const cw = finCount(O, "ROT_CW"), ccw = finCount(O, "ROT_CCW");
     return (cw ? "右回転 " + cw + " 回" : "") + (cw && ccw ? "＋" : "") + (ccw ? "左回転 " + ccw + " 回" : "");
@@ -2200,32 +2232,44 @@
       }
       const diff = cellsMinCol(placedCells) - cellsMinCol(tc), n = Math.abs(diff);
       let tip = "位置が " + n + " マス" + (diff < 0 ? "左" : "右") + "にずれています";
-      // 最適手と1か所だけ違うとき: 長押しが届かなかった／タップのつもりが長押しになった
+      // 横を押したまま回転して、回転のあとも動いた
+      const hold = U.filter(finIsHold)[0];
+      if (hold) return (hold === "HOLD_L" ? "←" : "→") + "を押したまま回転 → 回転後も動きました（回転の前に離す）";
+      // 最適手と1か所だけ違うとき: 長押しが届かなかった／タップのつもりが長押しになった。
+      // ずれの向きが助言と合うときだけ出す（不足＝壁の手前で止まった／押しすぎ＝行き過ぎた）。
       if (!G._finDirty && !G._finSoft && U.length === O.length) {
         let at = -1, many = false;
         for (let i = 0; i < O.length; i++) if (U[i] !== O[i]) { if (at >= 0) many = true; at = i; }
         if (at >= 0 && !many) {
           const u = U[at], o = O[at], d = o.slice(-1);
+          const short = (d === "L") ? diff > 0 : diff < 0; // 進む向きに対して手前で止まっている
           if ((o === "DAS_L" || o === "DAS_R") && (u === "TAP_" + d || u === "PART_" + d)) {
-            if (!touch) tip = "長押し不足：壁まであと " + n + " マス。壁に当たるまで押し続ける";
+            if (!touch && short) tip = "長押し不足：壁まであと " + n + " マス。壁に当たるまで押し続ける";
           } else if ((o === "TAP_L" || o === "TAP_R") && (u === "DAS_" + d || u === "PART_" + d)) {
-            tip = "押しすぎ：長押しになって " + n + " マス行き過ぎ。タップは短く";
+            if (!short) tip = "押しすぎ：長押しになって " + n + " マス行き過ぎ。タップは短く";
           }
         }
       }
       return tip;
     }
-    // 位置は合っているが入力が多い
+    // 位置は合っているが入力が多い（「押したまま」は入力数に入らないので数えない）
     const uRot = U.filter(finIsRot).length, oRot = O.filter(finIsRot).length;
-    const mv = function (a, d) { return a.some(function (t) { return !finIsRot(t) && t.slice(-1) === d; }); };
+    const isMv = function (t) { return !finIsRot(t) && !finIsHold(t); };
+    const mv = function (a, d) { return a.some(function (t) { return isMv(t) && t.slice(-1) === d; }); };
     const uL = mv(U, "L"), uR = mv(U, "R"), oL = mv(O, "L"), oR = mv(O, "R");
-    if (!touch && finCount(O, "DAS_L") && !finCount(U, "DAS_L") && finCount(U, "TAP_L") >= 2) return "←は連打せず、長押しで壁まで（1 アクション）";
-    if (!touch && finCount(O, "DAS_R") && !finCount(U, "DAS_R") && finCount(U, "TAP_R") >= 2) return "→は連打せず、長押しで壁まで（1 アクション）";
+    const uMv = U.filter(isMv).length, oMv = O.filter(isMv).length;
+    // 連打→長押しの助言は、横移動の回数が最適より多いときだけ（同じ回数の別解や、回転が多いだけのときは出さない）
+    if (!touch && uMv > oMv && finCount(O, "DAS_L") && !finCount(U, "DAS_L") && finCount(U, "TAP_L") >= 2) return "←は連打せず、長押しで壁まで（1 アクション）";
+    if (!touch && uMv > oMv && finCount(O, "DAS_R") && !finCount(U, "DAS_R") && finCount(U, "TAP_R") >= 2) return "→は連打せず、長押しで壁まで（1 アクション）";
     if (uRot > oRot) return oRot === 0 ? "回転は不要です" : "回転が多い：" + finRotStr(O) + "で向きが合います";
     const noMove = "横移動は不要です（出現位置のまま落とす）";
     if (uL && uR && !(oL && oR)) return (oL || oR) ? "左右に行き来しています：" + (oL ? "←" : "→") + "だけで届きます" : noMove;
-    const uMv = U.length - uRot, oMv = O.length - oRot;
-    if (uMv > oMv) return oMv === 0 ? noMove : "横移動が多い：" + finTokStr(O.filter(function (t) { return !finIsRot(t); })) + " で届きます";
+    if (uMv > oMv) {
+      if (oMv === 0) return noMove;
+      // タッチ操作には長押しの連続移動が無いので、長押しを勧める文は出さない
+      if (touch && (finCount(O, "DAS_L") || finCount(O, "DAS_R"))) return "タッチ操作では長押しの連続移動が使えないため、この配置は最少手数にできません";
+      return "横移動が多い：" + finTokStr(O.filter(isMv)) + " で届きます";
+    }
     return "";
   }
   // 「あなたの入力 vs 最適手」＋原因のひとこと
@@ -2423,11 +2467,20 @@
     FIN_CFG.sel = v; finCfgSave(); G._finRound = null; G._finRetryQ = []; finPanelRefresh();
     finApplyNow("出題: " + FIN_SEL_LABEL[v]);
   }
+  // 設定パネルからの案内。出題中は問題文・ミス診断を消さず、案内を添えて出す
+  function finNotice(msg, isErr) {
+    if (G.mode === "finesse" && !G.finesseTimed && appView === "game" && G._finPlacement && !G.over) {
+      if (G._finFeedback && G._finFeedback.miss) { updateFinesseStatus(); hintBox.textContent += " ｜ " + msg; }
+      else { G._finFeedback = { text: msg, bad: !!isErr }; updateFinesseStatus(); }
+      return;
+    }
+    flashHint(msg, isErr);
+  }
   function finTogglePiece(p) {
     if (!E.PIECES[p]) return;
     const pieces = finesseImplementedPieces();
     if (!FIN_CFG.off[p] && pieces.filter(function (x) { return !FIN_CFG.off[x]; }).length <= 1) {
-      flashHint("出題するミノは最低1つ必要です。", true); return;
+      finNotice("出題するミノは最低1つ必要です。", true); return;
     }
     if (FIN_CFG.off[p]) delete FIN_CFG.off[p]; else FIN_CFG.off[p] = true;
     finCfgSave(); G._finRound = null; finPanelRefresh();
@@ -2436,12 +2489,12 @@
   }
   function finResetStats() {
     const n = Object.keys(FIN_STATS).length;
-    if (!n) { flashHint("消す成績はありません。", false); return; }
+    if (!n) { finNotice("消す成績はありません。", false); return; }
     if (!window.confirm("最適化の成績（" + n + " 配置ぶんの正答数・時間）を消します。元に戻せません。よろしいですか？")) return;
     FIN_STATS = {};
     try { localStorage.removeItem(FIN_STATS_KEY); } catch (e) {}
     finPanelRefresh();
-    flashHint("最適化の成績を消しました。", false);
+    finNotice("最適化の成績を消しました。", false);
   }
   function buildFinPanel() {
     const box = $("fin-pieces");
@@ -3358,9 +3411,15 @@
   }
   // 反対の横キーへ切替え時、即時移動せずDASからやり直して連続移動を継続させる
   function resumeMove(dir) {
+    const prev = held.move;
     held.move = { dir: dir, start: performance.now(), last: performance.now(), fired: false, log: null };
-    // 入力数には数えない再開。最適化モードでは「数えない移動」として記録し、ミス診断は控えめにする
-    if (finLogOn()) { G._finDirty = true; const e = finLogMove(dir, false, "kb"); if (e) { e.free = true; held.move.log = e; } }
+    if (finLogOn()) {
+      // 記録だけの処理（移動・DAS の動きは上の1行のまま）。
+      // いま動かしている向きと同じなら（古いキーを離しただけ）、同じ押下の続きとして記録を引き継ぐ。
+      // 向きが変わる再開は、入力数に数えない「数えない移動」として記録し、ミス診断は控えめにする。
+      if (prev && prev.dir === dir && prev.log) held.move.log = prev.log;
+      else { G._finDirty = true; const e = finLogMove(dir, false, "kb"); if (e) { e.free = true; held.move.log = e; } }
+    }
   }
   // 押下中の入力状態をクリア（リセット/モード切替/フィネス次問で、押しっぱなしの暴走を防ぐ）
   // waitRelease=true: いまパッドで入れている方向だけを「一度離す（または反対へ倒す）まで」無視する
@@ -3732,6 +3791,8 @@
     // 最適化（通常）のときだけ設定パネルを表示（20秒チャレンジは設定の対象外なので出さない）
     const fp = $("fin-panel");
     if (fp) fp.style.display = (mode === "finesse") ? "" : "none";
+    // 最適化の間だけヒント欄の高さを固定する目印（スマホで、文の行数が変わるたびに直下のタッチボタンがずれるのを防ぐ。css 側）
+    if (g) g.classList.toggle("fin-mode", mode === "finesse" || mode === "finesse20");
     pad.prev = {}; menuNav.dir = ""; // 画面切替でパッドのエッジ状態をリセット（押しっぱなし誤爆防止）
   }
   function showMenu() {
