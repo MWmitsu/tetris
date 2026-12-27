@@ -10,14 +10,14 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-180.png" />
-  <link rel="stylesheet" href="css/style.css?v=81" />
+  <link rel="stylesheet" href="css/style.css?v=82" />
 </head>
 <body>
   <!-- ============ メニュー画面（最初に表示・モード選択） ============ -->
   <div id="view-menu" class="view-menu">
     <header class="menu-head">
       <h1>テトリス練習ツール</h1>
-      <span id="app-version" class="ver">v81</span>
+      <span id="app-version" class="ver">v82</span>
     </header>
     <p class="menu-sub">練習したいモードを選んでスタート<br><small style="color:var(--muted)">Joy-Con / キーボードでも操作できます（十字・スティック＝移動 ／ A・Enter＝決定 ／ ＋長押し＝メニューへ戻る）</small></p>
 
@@ -126,6 +126,32 @@
           <canvas id="next" width="110" height="320"></canvas>
         </div>
 
+        <!-- 最適化（通常）モードのときだけ表示（showGameで切替） -->
+        <div id="fin-panel" style="display:none">
+          <div class="panel">
+            <div class="panel-title">最適化の設定</div>
+            <label class="fin-row"><span>答え</span>
+              <select id="fin-ans" class="tp-jump" aria-label="答えの表示">
+                <option value="show">最適手を表示（学習）</option>
+                <option value="count">手数だけ表示</option>
+                <option value="hide">表示しない（テスト）</option>
+              </select>
+            </label>
+            <label class="fin-row"><span>出題</span>
+              <select id="fin-sel" class="tp-jump" aria-label="出題の方法">
+                <option value="random">ランダム</option>
+                <option value="weak">苦手を多めに</option>
+                <option value="round">一巡（全問を1回ずつ）</option>
+              </select>
+            </label>
+            <div class="fin-label">出題するミノ（押して切替）</div>
+            <div id="fin-pieces" class="fin-pieces"><!-- JSでボタン生成 --></div>
+            <div id="fin-stats" class="note tp-status">まだ記録がありません。</div>
+            <button id="btn-fin-reset" class="ctrl-btn small">成績を消す</button>
+            <p class="note">ミスすると<b>あなたの入力と最適手</b>を並べて表示し、同じ問題をやり直します（成績は初回の結果だけ）。ミスした問題は数問あとにもう一度出ます。答えの切替は <b>H</b> キーでも。</p>
+          </div>
+        </div>
+
         <!-- テンプレ練習モードのときだけ表示（showGameで切替） -->
         <div id="tp-panel" style="display:none">
           <div class="panel">
@@ -219,18 +245,18 @@
   </div>
 
   <!-- ビルド不要・classic script（file:// でも動く） -->
-  <script src="js/engine.js?v=81"></script>
-  <script src="js/templates.js?v=81"></script>
-  <script src="js/catalog.js?v=81"></script>
-  <script src="js/catalog_data.js?v=81"></script>
-  <script src="js/fumen.js?v=81"></script>
-  <script src="js/honeycup.js?v=81"></script>
-  <script src="js/honeycup_patterns.js?v=81"></script>
-  <script src="js/templates_practice.js?v=81"></script>
-  <script src="js/templates_midgame.js?v=81"></script>
-  <script src="js/templates_lst.js?v=81"></script>
-  <script src="js/finesse.js?v=81"></script>
-  <script src="js/app.js?v=81"></script>
+  <script src="js/engine.js?v=82"></script>
+  <script src="js/templates.js?v=82"></script>
+  <script src="js/catalog.js?v=82"></script>
+  <script src="js/catalog_data.js?v=82"></script>
+  <script src="js/fumen.js?v=82"></script>
+  <script src="js/honeycup.js?v=82"></script>
+  <script src="js/honeycup_patterns.js?v=82"></script>
+  <script src="js/templates_practice.js?v=82"></script>
+  <script src="js/templates_midgame.js?v=82"></script>
+  <script src="js/templates_lst.js?v=82"></script>
+  <script src="js/finesse.js?v=82"></script>
+  <script src="js/app.js?v=82"></script>
 
   <!-- PWA: Service Worker 登録（http(s) のときだけ。file:// 直開きでは何もしない）
        方針: バージョンを上げたら手動リロード不要で自動更新する。

@@ -1330,6 +1330,7 @@
       G.lastRotation = false; // 平行移動したので「直前=回転」を解除（T-spin判定用）
       // フィネスの横移動はセル単位でなく「押下1回=1アクション」で数える（DASは1回）。
       // 計数は離散押下点（pressMove / パッド方向確定 / タッチ左右）で行うため、ここでは数えない。
+      if (dy > 0 && G.mode === "finesse") G._finSoft = true; // ソフトドロップを使った印（ミス診断を控えめにするため。記録のみ）
       render(); return true;
     }
     return false;
@@ -1341,7 +1342,7 @@
     if (res) {
       G.active.rot = res.rot; G.active.px = res.px; G.active.py = res.py;
       G.lastRotation = true; G.lastKick = res.kick;
-      if (G.mode === "finesse") G.finesseInputs++; // 回転1回=1操作
+      if (G.mode === "finesse") { G.finesseInputs++; finLogRot(dir > 0 ? "CW" : "CCW"); } // 回転1回=1操作
       sfx("rotate");
       render();
     }
@@ -1353,7 +1354,7 @@
     if (res) {
       G.active.rot = res.rot; G.active.px = res.px; G.active.py = res.py;
       G.lastRotation = true; G.lastKick = res.kick;
-      if (G.mode === "finesse") G.finesseInputs++; // 回転1回=1操作
+      if (G.mode === "finesse") { G.finesseInputs++; finLogRot("180"); } // 回転1回=1操作
       sfx("rotate");
       render();
     }
@@ -1629,6 +1630,10 @@
     G.finesseTimed = false; G.timerStart = null; G.timedDone = false; G.sprintGoal = SPRINT_GOAL; // タイムアタック状態
     G.finished = false; // 正常終了（完走・時間切れ）。盤面の表示を「ゲームオーバー」と分ける
     G._finFeedback = null; // 最適化: 直前の正誤メッセージ（問題文の先頭に付けて残す）
+    // 最適化（通常）: 初回正解数／出題数、入力の記録、出題の状態（一巡・再出題）
+    G.finFirstOk = 0; G.finAsked = 0;
+    G._finLog = []; G._finSoft = false; G._finDirty = false; G._finT0 = 0;
+    G._finId = null; G._finFirstTry = true; G._finSeq = 0; G._finRound = null; G._finRetryQ = [];
     G.score = 0; G.combo = -1; G.b2b = false; // Ultraスコア状態（REN/Back-to-Back）
     G.hcTarget = null; G.hcTargetKey = null; G.hcPrefillKey = null; G.hcDone = false; // はちみつ砲練習状態
     setTa(""); // ライブ表示クリア（フリー/テンプレ等では非表示。各モード開始時に再設定）
@@ -1983,25 +1988,286 @@
     if (!pl.inputs || !pl.inputs.length) return "操作なし（移動不要）";
     return pl.inputs.map(function (t) { return FIN_INPUT_DISP[t] || t; }).join("、");
   }
+
+  // ===== 最適化の強化（v82）: 答えを隠すテスト／ミスの原因表示／苦手優先の出題 =====
+  // 保存（どちらも追加のみ。既存のキーには触れない）:
+  //   tt_finesse_cfg_v1   = {"v":1,"ans":"show|count|hide","sel":"random|weak|round","off":["O",…]}
+  //   tt_finesse_stats_v1 = {"v":1,"p":{"<問題ID>":[出題数, 初回正解数, 正解時の平均ms, 最終日yyyymmdd]}}
+  // 20秒チャレンジは記録を比べられるよう、答えの表示・出題方法とも従来のまま（この設定の対象外。成績も記録しない）。
+  const FIN_CFG_KEY = "tt_finesse_cfg_v1", FIN_STATS_KEY = "tt_finesse_stats_v1";
+  const FIN_ANS = ["show", "count", "hide"], FIN_SEL = ["random", "weak", "round"];
+  const FIN_ANS_LABEL = { show: "最適手を表示", count: "手数だけ表示", hide: "表示しない（テスト）" };
+  const FIN_SEL_LABEL = { random: "ランダム", weak: "苦手を多めに", round: "一巡（全問を1回ずつ）" };
+  const FIN_CFG = { ans: "show", sel: "random", off: {} };
+  (function () {
+    try {
+      const o = JSON.parse(localStorage.getItem(FIN_CFG_KEY) || "null");
+      if (!o || typeof o !== "object") return;
+      if (FIN_ANS.indexOf(o.ans) >= 0) FIN_CFG.ans = o.ans;
+      if (FIN_SEL.indexOf(o.sel) >= 0) FIN_CFG.sel = o.sel;
+      if (Array.isArray(o.off)) o.off.forEach(function (p) { if (E.PIECES[p]) FIN_CFG.off[p] = true; });
+    } catch (e) {}
+  })();
+  function finCfgSave() {
+    try { localStorage.setItem(FIN_CFG_KEY, JSON.stringify({ v: 1, ans: FIN_CFG.ans, sel: FIN_CFG.sel, off: Object.keys(FIN_CFG.off) })); } catch (e) {}
+  }
+  let FIN_STATS = {};
+  (function () {
+    try {
+      const o = JSON.parse(localStorage.getItem(FIN_STATS_KEY) || "null");
+      if (!o || typeof o !== "object" || !o.p || typeof o.p !== "object") return;
+      Object.keys(o.p).forEach(function (id) {
+        const r = o.p[id];
+        if (!Array.isArray(r)) return;
+        const n = Math.floor(Number(r[0])), ok = Math.floor(Number(r[1]));
+        if (!isFinite(n) || !isFinite(ok) || n <= 0) return; // 壊れた行は捨てる
+        FIN_STATS[id] = [n, Math.min(n, Math.max(0, ok)), Math.max(0, Number(r[2]) || 0), Math.floor(Number(r[3])) || 0];
+      });
+    } catch (e) {}
+  })();
+  function finStatsSave() { try { localStorage.setItem(FIN_STATS_KEY, JSON.stringify({ v: 1, p: FIN_STATS })); } catch (e) {} }
+  function finToday() { const d = new Date(); return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); }
+  // 初回の結果だけを記録する（やり直しは数えない）
+  function finRecord(id, ok, ms) {
+    if (!id) return;
+    const r = FIN_STATS[id] || (FIN_STATS[id] = [0, 0, 0, 0]);
+    r[0]++;
+    if (ok) { r[1]++; if (ms > 0 && ms < 60000) r[2] = Math.max(1, r[2] ? Math.round(r[2] * 0.7 + ms * 0.3) : Math.round(ms)); }
+    r[3] = finToday();
+    finStatsSave();
+  }
+
+  // 出題プール（全ミノの全配置）。問題ID＝ミノ＋着地セル。表のラベルではなく着地形から作るので、
+  // 表の書き方を直しても成績が引き継がれ、同じ着地の重複があっても1問にまとまる。
+  let FIN_POOL = null, FIN_BYID = null;
+  function finPool() {
+    if (FIN_POOL) return FIN_POOL;
+    const out = [], byId = {};
+    finesseImplementedPieces().forEach(function (piece) {
+      (finessePieceData(piece).placements || []).forEach(function (pl) {
+        const cells = finesseTargetCells(piece, pl); if (!cells) return;
+        const id = piece + ":" + E.cellKey(cells);
+        if (byId[id]) return;
+        const q = { id: id, piece: piece, pl: pl, col: cellsMinCol(cells) };
+        byId[id] = q; out.push(q);
+      });
+    });
+    FIN_POOL = out; FIN_BYID = byId; return out;
+  }
+  function finById(id) { finPool(); return FIN_BYID[id] || null; }
+  // ミノの絞り込み後のプール。全ミノOFFは「全部」と読み替える（出題できなくなるのを防ぐ）
+  function finActivePool() {
+    const all = finPool();
+    const sub = all.filter(function (q) { return !FIN_CFG.off[q.piece]; });
+    return sub.length ? sub : all;
+  }
+  function finProbLabel(q) {
+    const o = q.pl && q.pl.orient;
+    return q.piece + ((o && o !== "—") ? "[" + o + "]" : "") + "列" + q.col;
+  }
+  function finShuffle(a) {
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; }
+    return a;
+  }
+  // 苦手優先の重み: 未出題・正答率が低い・回数が少ない・正解していても遅い、ほど多く出す（0にはしない＝全問が出続ける）
+  function finWeight(id, avgAll) {
+    const r = FIN_STATS[id];
+    if (!r) return 4;
+    let w = 1 + 6 * (1 - r[1] / r[0]);
+    if (r[0] < 3) w += 1;
+    if (avgAll && r[2] && r[2] > avgAll * 1.3) w += 1;
+    return w;
+  }
+  function finAvgMs(pool) {
+    let s = 0, n = 0;
+    pool.forEach(function (q) { const r = FIN_STATS[q.id]; if (r && r[2]) { s += r[2]; n++; } });
+    return n ? s / n : 0;
+  }
+  // 一巡（全問を1回ずつ）。終わったら初回ミスした問題だけで復習し、復習でもミスが無くなったら次の一巡へ。
+  function finRoundSig(pool) { return pool.length + "/" + Object.keys(FIN_CFG.off).sort().join(""); }
+  function finRoundNext(pool, last) {
+    let rd = G._finRound;
+    const sig = finRoundSig(pool);
+    if (!rd || rd.sig !== sig) {
+      rd = G._finRound = { sig: sig, ids: finShuffle(pool.map(function (q) { return q.id; })), pos: 0, missed: [], ok: 0, review: false };
+    } else if (rd.pos >= rd.ids.length) {
+      // 1周（または復習）が終わった → 結果を直前の正誤メッセージに足す
+      const done = (rd.review ? "復習" : "一巡") + "完了（初回正解 " + rd.ok + " / " + rd.ids.length + "）";
+      const again = rd.missed.length > 0;
+      const ids = again ? finShuffle(rd.missed.slice()) : finShuffle(pool.map(function (q) { return q.id; }));
+      rd = G._finRound = { sig: sig, ids: ids, pos: 0, missed: [], ok: 0, review: again };
+      const note = "🎉 " + done + "。" + (again ? "ミスした " + ids.length + " 問を復習します" : "次の一巡へ");
+      if (G._finFeedback) G._finFeedback.text += "　" + note; else G._finFeedback = { text: note, bad: false };
+    }
+    // 周の変わり目で同じ問題が続かないようにする
+    if (rd.ids.length > 1 && rd.ids[rd.pos] === last) {
+      const j = (rd.pos + 1 < rd.ids.length) ? rd.pos + 1 : 0;
+      const t = rd.ids[rd.pos]; rd.ids[rd.pos] = rd.ids[j]; rd.ids[j] = t;
+    }
+    return finById(rd.ids[rd.pos++]) || pool[0];
+  }
+  // 次の問題を選ぶ（通常の最適化モード用）
+  function finPick() {
+    const pool = finActivePool();
+    const last = G._finId;
+    if (FIN_CFG.sel === "round") return finRoundNext(pool, last);
+    // 初回ミスした問題は、数問あとにもう一度出す
+    const rq = G._finRetryQ || [];
+    for (let i = 0; i < rq.length; i++) {
+      const q = finById(rq[i].id);
+      if (rq[i].due <= G._finSeq && rq[i].id !== last && q && !FIN_CFG.off[q.piece]) { rq.splice(i, 1); return q; }
+    }
+    const cand = pool.length > 1 ? pool.filter(function (q) { return q.id !== last; }) : pool; // 同じ問題を続けて出さない
+    if (FIN_CFG.sel === "weak") {
+      const avg = finAvgMs(pool);
+      let total = 0; const ws = [];
+      for (let i = 0; i < cand.length; i++) { const w = finWeight(cand[i].id, avg); ws.push(w); total += w; }
+      let x = Math.random() * total;
+      for (let i = 0; i < cand.length; i++) { x -= ws[i]; if (x < 0) return cand[i]; }
+      return cand[cand.length - 1];
+    }
+    return cand[Math.floor(Math.random() * cand.length)];
+  }
+  function finSummary() {
+    const pool = finPool(); let n = 0, ok = 0, seen = 0, tSum = 0, tN = 0; const weak = [];
+    pool.forEach(function (q) {
+      const r = FIN_STATS[q.id]; if (!r) return;
+      seen++; n += r[0]; ok += r[1]; if (r[2]) { tSum += r[2]; tN++; }
+      if (r[1] < r[0]) weak.push({ q: q, acc: r[1] / r[0], n: r[0], ok: r[1] });
+    });
+    weak.sort(function (a, b) { return (a.acc - b.acc) || (b.n - a.n); });
+    return { n: n, ok: ok, seen: seen, total: pool.length, avg: tN ? tSum / tN : 0, weak: weak };
+  }
+
+  // ---- 入力の記録（最適化モードのみ。1問ごとに消す）。入力処理の動きは変えず、記録用の代入だけを行う ----
+  function finLogOn() { return G.mode === "finesse" && !!G.active && !G.over; }
+  // 横の押下1回ぶん（moved=その押下で1マス動いたか。src: kb / pad / touch）
+  function finLogMove(dir, moved, src) {
+    const a = G.active; if (!a) return null;
+    if (!G._finLog) G._finLog = [];
+    const e = { k: dir < 0 ? "L" : "R", das: false, hit: false, moved: moved ? 1 : 0, src: src, rot: a.rot, px: a.px, py: a.py };
+    G._finLog.push(e); return e;
+  }
+  // 長押しの自動移動1回ぶん（e は押下時の記録。moved=false は壁で止まった）
+  function finLogDas(e, moved) {
+    if (!e) return;
+    e.das = true;
+    if (moved && G.active) { e.moved++; e.rot = G.active.rot; e.px = G.active.px; e.py = G.active.py; }
+    else e.hit = true;
+  }
+  function finLogRot(kind) { if (!G._finLog) G._finLog = []; G._finLog.push({ k: kind }); }
+  const FIN_TOK_SHORT = {
+    TAP_L: "←", TAP_R: "→", DAS_L: "←長押し", DAS_R: "→長押し", PART_L: "←長押し(途中)", PART_R: "→長押し(途中)",
+    ROT_CW: "右回転", ROT_CCW: "左回転", ROT_180: "180°回転",
+  };
+  function finTokStr(toks, max) {
+    if (!toks.length) return "操作なし";
+    const m = max || 99;
+    return toks.slice(0, m).map(function (t) { return FIN_TOK_SHORT[t] || t; }).join("・") + (toks.length > m ? "…" : "");
+  }
+  // 記録した入力を、最適手と同じ言葉（タップ／長押し／回転）に直す。
+  // 「長押し」は自動移動が始まり、かつ壁まで届いたものだけ。届く前に離したものは「長押し(途中)」。
+  function finLogTokens(piece, log) {
+    const out = [];
+    for (let i = 0; i < (log || []).length; i++) {
+      const e = log[i];
+      if (e.k === "L" || e.k === "R") {
+        if (e.free && !e.moved) continue; // キーの持ち替えで再開しただけで、動かなかった分は見せない
+        if (!e.das) { out.push("TAP_" + e.k); continue; }
+        const atWall = e.hit || E.collide(G.grid, piece, e.rot, e.px + (e.k === "L" ? -1 : 1), e.py);
+        out.push((atWall ? "DAS_" : "PART_") + e.k);
+      } else out.push(e.k === "CW" ? "ROT_CW" : e.k === "CCW" ? "ROT_CCW" : "ROT_180");
+    }
+    return out;
+  }
+  function finShapeSig(cells) {
+    let mr = 99, mc = 99;
+    for (let i = 0; i < cells.length; i++) { mr = Math.min(mr, cells[i][0]); mc = Math.min(mc, cells[i][1]); }
+    return cells.map(function (c) { return (c[0] - mr) + "," + (c[1] - mc); }).sort().join("|");
+  }
+  function finCount(a, t) { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] === t) n++; return n; }
+  function finIsRot(t) { return t.indexOf("ROT_") === 0; }
+  function finRotStr(O) {
+    const cw = finCount(O, "ROT_CW"), ccw = finCount(O, "ROT_CCW");
+    return (cw ? "右回転 " + cw + " 回" : "") + (cw && ccw ? "＋" : "") + (ccw ? "左回転 " + ccw + " 回" : "");
+  }
+  // ミスの原因をひとこと。確実に言えるものだけ返す（当てずっぽうの助言はしない）。
+  function finTip(pl, U, O, placedCells, placedRight, touch) {
+    if (!placedRight) {
+      const tc = G.targetCells || [];
+      if (finShapeSig(placedCells) !== finShapeSig(tc)) {
+        return "向きが違います" + ((pl.orient && pl.orient !== "—") ? "（目標は向き[" + pl.orient + "]）" : "");
+      }
+      const diff = cellsMinCol(placedCells) - cellsMinCol(tc), n = Math.abs(diff);
+      let tip = "位置が " + n + " マス" + (diff < 0 ? "左" : "右") + "にずれています";
+      // 最適手と1か所だけ違うとき: 長押しが届かなかった／タップのつもりが長押しになった
+      if (!G._finDirty && !G._finSoft && U.length === O.length) {
+        let at = -1, many = false;
+        for (let i = 0; i < O.length; i++) if (U[i] !== O[i]) { if (at >= 0) many = true; at = i; }
+        if (at >= 0 && !many) {
+          const u = U[at], o = O[at], d = o.slice(-1);
+          if ((o === "DAS_L" || o === "DAS_R") && (u === "TAP_" + d || u === "PART_" + d)) {
+            if (!touch) tip = "長押し不足：壁まであと " + n + " マス。壁に当たるまで押し続ける";
+          } else if ((o === "TAP_L" || o === "TAP_R") && (u === "DAS_" + d || u === "PART_" + d)) {
+            tip = "押しすぎ：長押しになって " + n + " マス行き過ぎ。タップは短く";
+          }
+        }
+      }
+      return tip;
+    }
+    // 位置は合っているが入力が多い
+    const uRot = U.filter(finIsRot).length, oRot = O.filter(finIsRot).length;
+    const mv = function (a, d) { return a.some(function (t) { return !finIsRot(t) && t.slice(-1) === d; }); };
+    const uL = mv(U, "L"), uR = mv(U, "R"), oL = mv(O, "L"), oR = mv(O, "R");
+    if (!touch && finCount(O, "DAS_L") && !finCount(U, "DAS_L") && finCount(U, "TAP_L") >= 2) return "←は連打せず、長押しで壁まで（1 アクション）";
+    if (!touch && finCount(O, "DAS_R") && !finCount(U, "DAS_R") && finCount(U, "TAP_R") >= 2) return "→は連打せず、長押しで壁まで（1 アクション）";
+    if (uRot > oRot) return oRot === 0 ? "回転は不要です" : "回転が多い：" + finRotStr(O) + "で向きが合います";
+    const noMove = "横移動は不要です（出現位置のまま落とす）";
+    if (uL && uR && !(oL && oR)) return (oL || oR) ? "左右に行き来しています：" + (oL ? "←" : "→") + "だけで届きます" : noMove;
+    const uMv = U.length - uRot, oMv = O.length - oRot;
+    if (uMv > oMv) return oMv === 0 ? noMove : "横移動が多い：" + finTokStr(O.filter(function (t) { return !finIsRot(t); })) + " で届きます";
+    return "";
+  }
+  // 「あなたの入力 vs 最適手」＋原因のひとこと
+  function finDiagnose(piece, pl, log, used, placedCells, placedRight) {
+    const U = finLogTokens(piece, log), O = (pl && pl.inputs) || [];
+    const touch = (log || []).some(function (e) { return e.src === "touch"; });
+    const tip = finTip(pl, U, O, placedCells, placedRight, touch);
+    return "あなた: " + finTokStr(U, 6) + "（" + used + "）／最適: " + finTokStr(O) + "（" + O.length + "）" + (tip ? "。" + tip : "");
+  }
+
   function spawnFinessePiece() {
     clearHeld(true); // 押しっぱなしの方向が次の問題に漏れて勝手に動くのを防ぐ（パッドも一度離すまで無視）
     G.active = E.spawnState(G._finPiece);
     G.canHold = false; G.lastRotation = false;
     G.finesseInputs = 0;
+    G._finLog = []; G._finSoft = false; G._finDirty = false; // 入力の記録は1回の挑戦ごと
+    G._finT0 = (typeof performance !== "undefined" ? performance.now() : 0); // 出現時刻（所要時間の計測用）
     render();
   }
   function newFinesseTarget() {
     G.grid = E.emptyGrid();
-    const pieces = finesseImplementedPieces();
-    const piece = pieces.length ? pieces[Math.floor(Math.random() * pieces.length)] : "O";
-    const data = finessePieceData(piece);
-    const pls = (data && data.placements) || [];
-    const pl = pls.length ? pls[Math.floor(Math.random() * pls.length)] : null;
+    let piece, pl, id = null;
+    if (G.finesseTimed) {
+      // 20秒チャレンジ: 従来の選び方のまま（ミノを等確率 → その中の配置を等確率）。記録の比較性を保つ
+      const pieces = finesseImplementedPieces();
+      piece = pieces.length ? pieces[Math.floor(Math.random() * pieces.length)] : "O";
+      const data = finessePieceData(piece);
+      const pls = (data && data.placements) || [];
+      pl = pls.length ? pls[Math.floor(Math.random() * pls.length)] : null;
+    } else {
+      const q = finPick();
+      piece = q ? q.piece : "O"; pl = q ? q.pl : null; id = q ? q.id : null;
+      G._finSeq = (G._finSeq || 0) + 1;
+    }
     G._finPiece = piece;
     G._finPlacement = pl;
+    G._finId = id;
+    G._finFirstTry = true; // この出題の最初の1回だけ成績に数える
     G.targetCells = pl ? finesseTargetCells(piece, pl) : null;
     spawnFinessePiece();
     updateFinesseStatus();
+    updateFinesseLabel();
   }
   function respawnFinesse() { // 同じ問題（同じミノ・同じ目標）で再挑戦
     G.grid = E.emptyGrid();
@@ -2010,8 +2276,14 @@
   }
   function updateFinesseLabel() {
     if (G.finesseTimed) return; // 20秒モードは updateTimedDisplay が #ta-time を管理
-    const rate = G.finesseAttempts ? Math.round(100 * G.finessePerfect / G.finesseAttempts) : 0;
-    setTa("✓ 完璧 " + G.finessePerfect + " / " + G.finesseAttempts + "  (" + rate + "%)"); // 盤面下の固定表示（topbarを動かさない）
+    // 盤面下の固定表示（topbarを動かさない）。成績は「初回で正解した数 / 出題数」（やり直しの正解は数えない）
+    const rd = (FIN_CFG.sel === "round") ? G._finRound : null;
+    if (rd) {
+      setTa((rd.review ? "復習 " : "一巡 ") + Math.min(rd.pos, rd.ids.length) + "/" + rd.ids.length + " ｜ 初回正解 " + G.finFirstOk + "/" + G.finAsked);
+    } else {
+      const rate = G.finAsked ? Math.round(100 * G.finFirstOk / G.finAsked) : 0;
+      setTa("✓ 初回正解 " + G.finFirstOk + " / " + G.finAsked + "  (" + rate + "%)");
+    }
   }
   // 出題中の目標を常時ヒントに表示（向き・列・最適手つき）
   function updateFinesseStatus() {
@@ -2022,21 +2294,36 @@
     const leftCol = G.targetCells ? cellsMinCol(G.targetCells) : pl.leftmost_col; // 着地から再算出（表示の正確性）
     // 直前の正誤（✓/✗）を先頭に付けて、次に置くまで残す（以前は直後の問題文で上書きされ一度も読めなかった）
     const fb = G._finFeedback;
-    flashHint(
-      (fb ? fb.text + " ｜ " : "") +
-      "【" + G._finPiece + "ミノ" + orientStr + "】黄色の形へ最少入力で（左端列 " + leftCol + "）。" +
-      "最適 " + opt + " アクション。最適手: " + finesseOptInputStr(pl) +
-      " → ハードドロップ" + (hk ? "(" + hk + ")" : "") + "。",
-      !!(fb && fb.bad)
-    );
+    // 答えの見せ方（20秒チャレンジは常に表示）: show=最適手まで／count=手数だけ／hide=出さない（テスト）
+    const ans = G.finesseTimed ? "show" : FIN_CFG.ans;
+    let body;
+    if (fb && fb.miss) {
+      // ミス直後: 先頭の診断文に最適手が入っているので、問題文は短くする（答えを隠す設定でもここで正解が分かる）
+      body = "【" + G._finPiece + "ミノ" + orientStr + "・左端列 " + leftCol + "】同じ問題でもう一度。";
+    } else {
+      body = "【" + G._finPiece + "ミノ" + orientStr + "】黄色の形へ最少入力で（左端列 " + leftCol + "）。";
+      if (ans === "show") {
+        body += "最適 " + opt + " アクション。最適手: " + finesseOptInputStr(pl) +
+          " → ハードドロップ" + (hk ? "(" + hk + ")" : "") + "。";
+      } else if (ans === "count") {
+        body += "最適 " + opt + " アクション。";
+      }
+    }
+    flashHint((fb ? fb.text + " ｜ " : "") + body, !!(fb && fb.bad));
+  }
+  function finModeLabel() {
+    const all = finPool(), pool = finActivePool();
+    const np = finesseImplementedPieces().filter(function (p) { return !FIN_CFG.off[p]; }).length;
+    return (pool.length === all.length)
+      ? "最適化（全" + finesseImplementedPieces().length + "ミノ・" + all.length + "配置）"
+      : "最適化（" + np + "ミノ・" + pool.length + "配置）";
   }
   function startFinesse() {
     if (G.chain) G.chain.on = false;
     G.mode = "finesse"; G.template = null; resetCommon();
-    const impl = finesseImplementedPieces();
-    newFinesseTarget();
-    modeLabel.textContent = "最適化（全" + impl.length + "ミノ）";
-    updateFinesseLabel(); // #ta-time に「完璧 0/0」を表示
+    newFinesseTarget(); // #ta-time の「初回正解 0 / 0」もここで出る
+    modeLabel.textContent = finModeLabel();
+    finPanelRefresh();
   }
   function handleFinesseLock() {
     const a = G.active;
@@ -2044,28 +2331,135 @@
     const used = G.finesseInputs;
     const opt = finessePlacementActions(pl);
     // 向き＋位置の判定: 設置セル集合が目標セル集合と一致するか（cellKey）。
-    const placedKey = E.cellKey(E.absCells(a.piece, a.rot, a.px, a.py));
+    const placedCells = E.absCells(a.piece, a.rot, a.px, a.py);
+    const placedKey = E.cellKey(placedCells);
     const targetKey = G.targetCells ? E.cellKey(G.targetCells) : null;
     const placedRight = (targetKey !== null && placedKey === targetKey);
+    const ok = placedRight && used <= opt; // 判定条件は従来どおり（着地セルが一致、かつ入力数が最適以下）
+    const ms = (typeof performance !== "undefined" ? performance.now() : 0) - (G._finT0 || 0); // 出現→設置
+    const first = G._finFirstTry; G._finFirstTry = false;
+    const timed = G.finesseTimed;
     G.finesseAttempts++;
-    if (placedRight && used <= opt) {
-      // 完璧 → 次の問題へ
+    // 成績は「その出題の最初の1回」だけ数える（やり直しの正解は正解に数えない）。20秒チャレンジは対象外
+    if (!timed && first) {
+      G.finAsked++; if (ok) G.finFirstOk++;
+      finRecord(G._finId, ok, ms);
+      const rd = (FIN_CFG.sel === "round") ? G._finRound : null;
+      if (rd && G._finId) { if (ok) rd.ok++; else rd.missed.push(G._finId); }
+    }
+    if (ok) {
+      // 正解 → 次の問題へ
       G.finessePerfect++; G.finessePieces++; G.pieces++;
       sfx("perfect");
-      updateFinesseLabel();
-      G._finFeedback = { text: "✓ 完璧！ " + used + " アクション", bad: false };
+      if (!timed && !first && FIN_CFG.sel !== "round" && G._finId) {
+        // 初回にミスした問題は、数問あとにもう一度出す（一巡モードは周の最後にまとめて復習）
+        const rq = G._finRetryQ || (G._finRetryQ = []);
+        rq.push({ id: G._finId, due: (G._finSeq || 0) + 3 });
+        if (rq.length > 8) rq.shift();
+      }
+      G._finFeedback = timed ? { text: "✓ 完璧！ " + used + " アクション", bad: false }
+        : first ? { text: "✓ 完璧！ " + used + " アクション・" + (ms / 1000).toFixed(2) + "秒", bad: false }
+        : { text: "✓ 正解（やり直し）", bad: false };
       newFinesseTarget(); // updateFinesseStatus が「✓…｜次の問題文」を表示する
+      if (!timed) finPanelRefresh();
       return;
     }
-    // 不正解（向き/位置違い or 入力過多）→ 理由を先頭に出し、同じ問題（最適手つき）で再挑戦
+    // 不正解（向き/位置違い or 入力過多）→「あなたの入力 vs 最適手」と原因を先頭に出し、同じ問題で再挑戦
     sfx("wrong");
+    let diag;
+    try { diag = finDiagnose(a.piece, pl, G._finLog, used, placedCells, placedRight); }
+    catch (e) { diag = placedRight ? ("入力が多い（" + used + "／最適 " + opt + "）") : "位置か向きが違います"; }
+    G._finFeedback = { text: "✗ " + diag, bad: true, miss: true };
+    respawnFinesse(); // updateFinesseStatus が「✗ 診断｜同じ問題でもう一度」を表示する
     updateFinesseLabel();
-    // 文は ✓ のときと同じくらいの長さにする（ヒント欄の行数が変わると、スマホでは直下のタッチボタンが上下にずれる）
-    const why = placedRight
-      ? ("入力が多い（" + used + "／最適 " + opt + "）")
-      : "位置か向きが違います";
-    G._finFeedback = { text: "✗ " + why + "。もう一度", bad: true };
-    respawnFinesse(); // updateFinesseStatus が「✗…｜同じ問題文（最適手つき）」を表示する
+    if (!timed) finPanelRefresh();
+  }
+
+  // ---- 最適化の設定パネル（ゲーム画面の右側・通常の最適化モードのときだけ表示） ----
+  function finPanelRefresh() {
+    const sa = $("fin-ans"), ss = $("fin-sel");
+    if (sa) sa.value = FIN_CFG.ans;
+    if (ss) ss.value = FIN_CFG.sel;
+    const box = $("fin-pieces");
+    if (box) Array.prototype.forEach.call(box.querySelectorAll("button"), function (b) {
+      const p = b.getAttribute("data-p"), on = !FIN_CFG.off[p];
+      b.className = "fin-pc" + (on ? " on" : "");
+      b.style.background = on ? E.PIECES[p].color : "";
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    const st = $("fin-stats");
+    if (st) {
+      const s = finSummary();
+      let t = "これまでの成績（初回の結果だけ集計）\n";
+      if (!s.n) t += "まだ記録がありません。";
+      else {
+        t += "正解 " + s.ok + " / " + s.n + "（" + Math.round(100 * s.ok / s.n) + "%）" + (s.avg ? "・平均 " + (s.avg / 1000).toFixed(2) + "秒" : "") + "\n";
+        t += "出題済み " + s.seen + " / " + s.total + " 配置";
+        if (s.weak.length) {
+          t += "\n苦手: " + s.weak.slice(0, 4).map(function (w) { return finProbLabel(w.q) + "（" + w.ok + "/" + w.n + "）"; }).join("、");
+        }
+      }
+      st.textContent = t;
+    }
+  }
+  // 設定を変えたら、その場で新しい問題に切り替える（解きかけの問題は成績に数えない）
+  function finApplyNow(msg) {
+    if (G.mode !== "finesse" || G.finesseTimed || appView !== "game") return;
+    G._finFeedback = msg ? { text: msg, bad: false } : null;
+    newFinesseTarget();
+    modeLabel.textContent = finModeLabel();
+  }
+  function finSetAns(v) {
+    if (FIN_ANS.indexOf(v) < 0) return;
+    FIN_CFG.ans = v; finCfgSave(); finPanelRefresh();
+    // 答えの見せ方は出題中の問題にもすぐ反映する（問題は替えない）
+    if (G.mode === "finesse" && !G.finesseTimed && appView === "game" && G._finPlacement && !G.over) {
+      if (!(G._finFeedback && G._finFeedback.miss)) G._finFeedback = { text: "答え: " + FIN_ANS_LABEL[v], bad: false };
+      updateFinesseStatus();
+    }
+  }
+  function finSetSel(v) {
+    if (FIN_SEL.indexOf(v) < 0) return;
+    FIN_CFG.sel = v; finCfgSave(); G._finRound = null; G._finRetryQ = []; finPanelRefresh();
+    finApplyNow("出題: " + FIN_SEL_LABEL[v]);
+  }
+  function finTogglePiece(p) {
+    if (!E.PIECES[p]) return;
+    const pieces = finesseImplementedPieces();
+    if (!FIN_CFG.off[p] && pieces.filter(function (x) { return !FIN_CFG.off[x]; }).length <= 1) {
+      flashHint("出題するミノは最低1つ必要です。", true); return;
+    }
+    if (FIN_CFG.off[p]) delete FIN_CFG.off[p]; else FIN_CFG.off[p] = true;
+    finCfgSave(); G._finRound = null; finPanelRefresh();
+    const on = "IOTSZJL".split("").filter(function (x) { return pieces.indexOf(x) >= 0 && !FIN_CFG.off[x]; }); // ボタンと同じ並び
+    finApplyNow("出題するミノ: " + (on.length === pieces.length ? "すべて" : on.join("・")));
+  }
+  function finResetStats() {
+    const n = Object.keys(FIN_STATS).length;
+    if (!n) { flashHint("消す成績はありません。", false); return; }
+    if (!window.confirm("最適化の成績（" + n + " 配置ぶんの正答数・時間）を消します。元に戻せません。よろしいですか？")) return;
+    FIN_STATS = {};
+    try { localStorage.removeItem(FIN_STATS_KEY); } catch (e) {}
+    finPanelRefresh();
+    flashHint("最適化の成績を消しました。", false);
+  }
+  function buildFinPanel() {
+    const box = $("fin-pieces");
+    if (box && !box._built) {
+      box._built = true;
+      const impl = finesseImplementedPieces();
+      "IOTSZJL".split("").filter(function (p) { return impl.indexOf(p) >= 0; }).forEach(function (p) {
+        const b = document.createElement("button");
+        b.type = "button"; b.setAttribute("data-p", p); b.textContent = p; b.title = p + "ミノを出題する／しない";
+        b.addEventListener("click", function () { finTogglePiece(p); try { b.blur(); } catch (e) {} });
+        box.appendChild(b);
+      });
+    }
+    const sa = $("fin-ans"), ss = $("fin-sel"), br = $("btn-fin-reset");
+    if (sa) sa.addEventListener("change", function () { finSetAns(sa.value); });
+    if (ss) ss.addEventListener("change", function () { finSetSel(ss.value); });
+    if (br) br.addEventListener("click", function () { finResetStats(); try { br.blur(); } catch (e) {} });
+    finPanelRefresh();
   }
 
   // ===== テンプレ練習（tetrismaps版 New/コレクション / field型ビルド） =====
@@ -2955,13 +3349,18 @@
   // ===== 入力(DAS/ARR付き) =====
   const held = {}; // {move:{dir,start,last,fired}, soft, left:bool, right:bool}
   function pressMove(dir) {
-    if (G.mode === "finesse" && G.active && !G.over) G.finesseInputs++; // 横移動1押下=1アクション（DAS長押しも1回）
-    if (tryMove(dir, 0)) sfx("move");
-    held.move = { dir: dir, start: performance.now(), last: performance.now(), fired: false };
+    const fin = finLogOn();
+    if (fin) G.finesseInputs++; // 横移動1押下=1アクション（DAS長押しも1回）
+    const moved = tryMove(dir, 0);
+    if (moved) sfx("move");
+    // log: 最適化モードの入力記録（この押下の記録。長押しの自動移動が始まったら印を付ける）
+    held.move = { dir: dir, start: performance.now(), last: performance.now(), fired: false, log: fin ? finLogMove(dir, moved, "kb") : null };
   }
   // 反対の横キーへ切替え時、即時移動せずDASからやり直して連続移動を継続させる
   function resumeMove(dir) {
-    held.move = { dir: dir, start: performance.now(), last: performance.now(), fired: false };
+    held.move = { dir: dir, start: performance.now(), last: performance.now(), fired: false, log: null };
+    // 入力数には数えない再開。最適化モードでは「数えない移動」として記録し、ミス診断は控えめにする
+    if (finLogOn()) { G._finDirty = true; const e = finLogMove(dir, false, "kb"); if (e) { e.free = true; held.move.log = e; } }
   }
   // 押下中の入力状態をクリア（リセット/モード切替/フィネス次問で、押しっぱなしの暴走を防ぐ）
   // waitRelease=true: いまパッドで入れている方向だけを「一度離す（または反対へ倒す）まで」無視する
@@ -2970,16 +3369,18 @@
   // キーボードは元々押し直すまで反応しないので同じ挙動になる。
   function clearHeld(waitRelease) {
     held.move = null; held.left = false; held.right = false; held.soft = null;
-    if (pad) { pad.moveDir = 0; if (waitRelease) pad.blockDir = pad.rawDir || 0; }
+    if (pad) { pad.moveDir = 0; pad.moveLog = null; if (waitRelease) pad.blockDir = pad.rawDir || 0; }
   }
-  function inputLoop(now) {
+  // 1フレームぶんの入力処理（inputLoop から毎フレーム呼ぶ。検証では時刻を渡して単独で呼べる）
+  function inputStep(now) {
     try {
       // 横移動のDAS/ARR（ぷよテト2同様、長押しでそのまま壁方向へ連続移動。フィネスでも有効）
       if (held.move) {
         const h = held.move;
         const el = now - h.start;
-        if (!h.fired && el >= settings.das) { h.fired = true; tryMove(h.dir, 0); h.last = now; }
-        else if (h.fired && now - h.last >= settings.arr) { tryMove(h.dir, 0); h.last = now; }
+        // mv は記録用（最適化モードの入力ログ）。移動そのものは従来どおり
+        if (!h.fired && el >= settings.das) { h.fired = true; const mv = tryMove(h.dir, 0); h.last = now; if (h.log) finLogDas(h.log, mv); }
+        else if (h.fired && now - h.last >= settings.arr) { const mv = tryMove(h.dir, 0); h.last = now; if (h.log) finLogDas(h.log, mv); }
       }
       // ソフトドロップ連続
       if (held.soft && now - (held.soft.last || 0) >= Math.max(15, settings.arr)) {
@@ -2997,6 +3398,9 @@
       // タイムアタックの表示更新＆終了判定（最初の操作で計測開始済み）
       if (G.mode === "sprint" || G.mode === "ultra" || (G.mode === "finesse" && G.finesseTimed)) updateTimedDisplay(now);
     } catch (e) { /* 1フレームの例外でループを止めない（ゲームパッド/長押しの永久停止を防ぐ） */ }
+  }
+  function inputLoop(now) {
+    inputStep(now);
     requestAnimationFrame(inputLoop);
   }
   function hardDropNoExtend() {
@@ -3122,14 +3526,20 @@
     if (pad.blockDir) { if (dir === pad.blockDir) dir = 0; else pad.blockDir = 0; }
     if (dir !== pad.moveDir) {
       pad.moveDir = dir;
+      pad.moveLog = null;
       if (dir !== 0) {
-        if (G.mode === "finesse" && G.active && !G.over) G.finesseInputs++; // パッド横移動の押下1回=1アクション
-        if (tryMove(dir, 0)) sfx("move"); pad.moveStart = now; pad.moveLast = now; pad.moveFired = false;
+        const fin = finLogOn();
+        if (fin) G.finesseInputs++; // パッド横移動の押下1回=1アクション
+        const moved = tryMove(dir, 0);
+        if (moved) sfx("move");
+        pad.moveStart = now; pad.moveLast = now; pad.moveFired = false;
+        if (fin) pad.moveLog = finLogMove(dir, moved, "pad"); // 記録のみ（最適化モードの入力ログ）
       }
     } else if (dir !== 0) {
       const el = now - pad.moveStart;
-      if (!pad.moveFired && el >= settings.das) { pad.moveFired = true; tryMove(dir, 0); pad.moveLast = now; }
-      else if (pad.moveFired && now - pad.moveLast >= settings.arr) { tryMove(dir, 0); pad.moveLast = now; }
+      // mv は記録用。移動そのものは従来どおり
+      if (!pad.moveFired && el >= settings.das) { pad.moveFired = true; const mv = tryMove(dir, 0); pad.moveLast = now; if (pad.moveLog) finLogDas(pad.moveLog, mv); }
+      else if (pad.moveFired && now - pad.moveLast >= settings.arr) { const mv = tryMove(dir, 0); pad.moveLast = now; if (pad.moveLog) finLogDas(pad.moveLog, mv); }
     }
     // ソフトドロップ（押しっぱなしで連続）
     if (padOn(gp, PAD_MAP.soft)) {
@@ -3271,6 +3681,12 @@
     if (e.key === "Escape" || (noMod && (e.key === "m" || e.key === "M"))) { e.preventDefault(); showMenu(); return; }
     // テンプレ練習：G キーで目標ガイドの表示/非表示を切替（暗記チェック用）
     if (noMod && G.mode === "honeycup" && (e.key === "g" || e.key === "G")) { e.preventDefault(); toggleHcGuide(); return; }
+    // 最適化（通常）: H キーで答えの見せ方を切替（表示 → 手数だけ → 非表示）。H を操作に割り当てている場合はそちらを優先
+    if (noMod && G.mode === "finesse" && !G.finesseTimed && (e.key === "h" || e.key === "H") && !actionForKey(e.key)) {
+      e.preventDefault();
+      if (!e.repeat) finSetAns(FIN_ANS[(FIN_ANS.indexOf(FIN_CFG.ans) + 1) % FIN_ANS.length]);
+      return;
+    }
     // 修飾キー付きの組み合わせ（Cmd+R・Alt+← など）はブラウザのショートカットとして通す。
     // ただし、その修飾キー自体がゲーム操作に割り当てられている場合（既定: Ctrl=左回転）は同時押しとして扱う。
     if ((e.metaKey && e.key !== "Meta" && !actionForKey("Meta")) ||
@@ -3313,6 +3729,9 @@
     // テンプレ練習のときだけ右側のテンプレ一覧パネルを表示
     const tp = $("tp-panel");
     if (tp) tp.style.display = (mode === "template") ? "" : "none";
+    // 最適化（通常）のときだけ設定パネルを表示（20秒チャレンジは設定の対象外なので出さない）
+    const fp = $("fin-panel");
+    if (fp) fp.style.display = (mode === "finesse") ? "" : "none";
     pad.prev = {}; menuNav.dir = ""; // 画面切替でパッドのエッジ状態をリセット（押しっぱなし誤爆防止）
   }
   function showMenu() {
@@ -3457,6 +3876,7 @@
     bindToggle("set-repeat", "autoRepeat");
     bindToggle("set-sound", "sound");
     if ($("set-hc-guide")) bindToggle("set-hc-guide", "hcGuide");
+    buildFinPanel(); // 最適化の設定パネル（答えの表示・出題・ミノ・成績）
     bindSpeed();
     // AIヒントは LST積み / PC連パフェ 専用（トグル廃止＝常時有効。フリー等では出ない）
     // 効果音: 最初のユーザー操作で AudioContext を起動（自動再生ポリシー対策）
@@ -3600,8 +4020,8 @@
 
   function bindTouch() {
     const map = {
-      "t-left": function () { if (G.mode === "finesse" && G.active && !G.over) G.finesseInputs++; tryMove(-1, 0); },
-      "t-right": function () { if (G.mode === "finesse" && G.active && !G.over) G.finesseInputs++; tryMove(1, 0); },
+      "t-left": function () { const fin = finLogOn(); if (fin) G.finesseInputs++; const mv = tryMove(-1, 0); if (fin) finLogMove(-1, mv, "touch"); },
+      "t-right": function () { const fin = finLogOn(); if (fin) G.finesseInputs++; const mv = tryMove(1, 0); if (fin) finLogMove(1, mv, "touch"); },
       "t-down": function () { tryMove(0, 1); },
       "t-ccw": function () { tryRotate(-1); },
       "t-cw": function () { tryRotate(1); },
@@ -3700,8 +4120,26 @@
       if (!pl) return false;
       G.mode = "finesse"; G.grid = E.emptyGrid(); G._finPiece = piece; G._finPlacement = pl;
       G.targetCells = finesseTargetCells(piece, pl);
+      G._finId = piece + ":" + E.cellKey(G.targetCells); G._finFirstTry = true; G._finFeedback = null;
       spawnFinessePiece(); updateFinesseStatus(); return true;
     },
+    // --- v82 検証用 ---
+    pool: function () { return finPool().map(function (q) { return { id: q.id, piece: q.piece, label: finProbLabel(q), opt: finessePlacementActions(q.pl) }; }); },
+    cfg: function () { return { ans: FIN_CFG.ans, sel: FIN_CFG.sel, off: Object.keys(FIN_CFG.off) }; },
+    setAns: function (v) { finSetAns(v); return FIN_CFG.ans; },
+    setSel: function (v) { finSetSel(v); return FIN_CFG.sel; },
+    togglePiece: function (p) { finTogglePiece(p); return Object.keys(FIN_CFG.off); },
+    stats: function () { return JSON.parse(JSON.stringify(FIN_STATS)); },
+    setStats: function (o) { FIN_STATS = o || {}; finPanelRefresh(); },
+    summary: function () { const s = finSummary(); return { n: s.n, ok: s.ok, seen: s.seen, total: s.total, avg: s.avg, weak: s.weak.map(function (w) { return finProbLabel(w.q) + " " + w.ok + "/" + w.n; }) }; },
+    pick: function () { const q = finPick(); return q ? q.id : null; },          // 次に出る問題を1つ選ぶ（出題状態は進む）
+    curId: function () { return G._finId; },
+    round: function () { const r = G._finRound; return r ? { pos: r.pos, len: r.ids.length, missed: r.missed.length, ok: r.ok, review: r.review } : null; },
+    retryQ: function () { return (G._finRetryQ || []).map(function (x) { return x.id + "@" + x.due; }); },
+    log: function () { return JSON.parse(JSON.stringify(G._finLog || [])); },
+    tokens: function () { return finLogTokens(G._finPiece, G._finLog || []); },
+    step: function (now) { inputStep(now); return G.active ? G.active.px : null; }, // 入力処理を1フレームぶん進める（時刻指定）
+    session: function () { return { firstOk: G.finFirstOk, asked: G.finAsked, seq: G._finSeq, firstTry: G._finFirstTry }; },
     simulate: function (piece, inputs) { return finesseSimulate(piece, inputs); },
     targetCells: function (piece, pl) { return finesseTargetCells(piece, pl); },
     finishSprint: function () { return finishSprint(); },
