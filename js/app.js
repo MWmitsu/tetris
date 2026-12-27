@@ -1173,6 +1173,7 @@
       // テンプレ練習: 目標ガイド・土台キー・完成フラグ。更新時は必ず新しい配列/オブジェクトに
       // 差し替える（setupHoneycupBoard / hcShiftAfterClear）ので参照のままでよい。
       hcTarget: G.hcTarget, hcTargetKey: G.hcTargetKey, hcPrefillKey: G.hcPrefillKey, hcDone: G.hcDone,
+      hcBad: G.hcBad, // ミスの×印（盤面と一緒に戻す。「この回はミスあり」の記録と回数は戻さない）
     };
   }
   // 時間制モード（40LINE / Ultra / 最適化20秒）か
@@ -1197,6 +1198,9 @@
     if (s.score !== undefined) { G.score = s.score; G.combo = s.combo; G.b2b = s.b2b; }
     if (G.mode === "honeycup" && s.hcTarget !== undefined) {
       G.hcTarget = s.hcTarget; G.hcTargetKey = s.hcTargetKey; G.hcPrefillKey = s.hcPrefillKey; G.hcDone = s.hcDone;
+      G.hcBad = s.hcBad || [];
+      tpCancelAuto(); // 完成を取り消したら「自動で次へ」も取り消す
+      updateHoneycupStatus();
     }
     // 戻したミノは出現位置から置き直せるようにする（スナップショットは着地位置で撮られるため、
     // そのままだと置き直せず、重力ONでは即再固定される）。出現位置が塞がっているときだけ元の位置。
@@ -1636,6 +1640,10 @@
     G._finId = null; G._finFirstTry = true; G._finSeq = 0; G._finRound = null; G._finRetryQ = [];
     G.score = 0; G.combo = -1; G.b2b = false; // Ultraスコア状態（REN/Back-to-Back）
     G.hcTarget = null; G.hcTargetKey = null; G.hcPrefillKey = null; G.hcDone = false; // はちみつ砲練習状態
+    // テンプレ練習（v83）: ミノの出し方・ミス・計測。モードを替えたら「自動で次へ」の予約も取り消す
+    G.hcExact = false; G.hcNeed = 0; G.hcAn = null; G.hcKey = ""; G.hcMiss = 0; G.hcDirty = false; G.hcBad = []; G.hcT0 = 0;
+    G.hcCounted = false; G.hcRecorded = false;
+    tpCancelAuto();
     setTa(""); // ライブ表示クリア（フリー/テンプレ等では非表示。各モード開始時に再設定）
     clearHeld();
     // リマップ取得モードが残っていると入力が吸われ続けるので解除
@@ -1768,6 +1776,8 @@
     return m + "分" + p2(s) + "秒" + p2(cs);
   }
   function startTimerIfNeeded() {
+    // テンプレ練習: 最初の操作の時刻を覚える（完成までの時間の記録用。表示や動きには使わない）
+    if (G.mode === "honeycup") { if (!G.hcT0 && !G.hcDone) G.hcT0 = performance.now(); return; }
     if (G.timedDone) return;
     if (G.mode === "sprint" || G.mode === "ultra" || (G.mode === "finesse" && G.finesseTimed)) {
       if (G.timerStart == null) G.timerStart = (typeof performance !== "undefined" ? performance.now() : 0);
@@ -2609,8 +2619,240 @@
     }
     return false;
   }
+  // ===== テンプレ学習（v83）: ミノの出し方・ミス判定・完成後の進み方・形ごとの記録 =====
+  // 保存: tt_tp_prefs_v1    = {"v":1,"supply":"exact|bag","next":"manual|repeat|seq|rand"}
+  //       tt_tp_progress_v1 = {"v":1,"f":{"<形のキー>":[挑戦数, ミスなし完成数, ベストms(0=なし), 最終日yyyymmdd]}}
+  // 形のキーは図の内容から作る（並べ替え・非表示にしても記録が切れない。図を編集すると別の形として数える）。
+  const TP_PREFS_KEY = "tt_tp_prefs_v1", TP_PROG_KEY = "tt_tp_progress_v1";
+  const TP_SUPPLY = ["exact", "bag"], TP_NEXT = ["manual", "repeat", "seq", "rand"];
+  const TP_NEXT_LABEL = { manual: "そのまま続ける", repeat: "同じ形をもう一度", seq: "次の形へ", rand: "ランダムな形へ" };
+  const TP_AUTO_MS = 1000;   // 完成から自動で次へ進むまで
+  const TP_BG_LIMIT = 300;   // 一覧の⚠用の下調べは軽く（重い形は開いたときに本解析）
+  const TPS = window.TT_TPSOLVE || null; // js/tp_solver.js（読み込めていなければ従来どおり 7 種ランダムだけ）
+  const TP_PREFS = (function () {
+    const d = { supply: "exact", next: "manual" };
+    try {
+      const s = JSON.parse(localStorage.getItem(TP_PREFS_KEY) || "null");
+      if (s && typeof s === "object") {
+        if (TP_SUPPLY.indexOf(s.supply) >= 0) d.supply = s.supply;
+        if (TP_NEXT.indexOf(s.next) >= 0) d.next = s.next;
+      }
+    } catch (e) {}
+    return d;
+  })();
+  function tpPrefsSave() {
+    try { localStorage.setItem(TP_PREFS_KEY, JSON.stringify({ v: 1, supply: TP_PREFS.supply, next: TP_PREFS.next })); } catch (e) {}
+  }
+  function tpProgLoad() {
+    const out = {};
+    try {
+      const s = JSON.parse(localStorage.getItem(TP_PROG_KEY) || "null");
+      const f = (s && typeof s === "object" && s.f && typeof s.f === "object") ? s.f : null;
+      if (f) Object.keys(f).forEach(function (k) {
+        const a = f[k];
+        if (!Array.isArray(a)) return;
+        const n = Math.max(0, Math.floor(+a[0] || 0));
+        if (!n) return;
+        out[k] = [n, Math.min(n, Math.max(0, Math.floor(+a[1] || 0))), Math.max(0, Math.floor(+a[2] || 0)), Math.max(0, Math.floor(+a[3] || 0))];
+      });
+    } catch (e) {}
+    return out;
+  }
+  let TP_PROG = tpProgLoad();
+  function tpProgSave() { try { localStorage.setItem(TP_PROG_KEY, JSON.stringify({ v: 1, f: TP_PROG })); } catch (e) {} }
+  // 別の画面（タブ・インストール版）での記録・消去を取り込む（古い画面が記録を丸ごと上書きしないように）
+  window.addEventListener("storage", function (e) {
+    if (e.key !== TP_PROG_KEY && e.key !== null) return;
+    TP_PROG = tpProgLoad();
+    try { if (G.mode === "honeycup" && appView === "game") updateHoneycupStatus(); } catch (err) {}
+  });
+  function tpFormKey(form) {
+    const g = form && form.grid;
+    if (!Array.isArray(g)) return "";
+    const s = g.join("/");
+    let h = 0x811c9dc5; // FNV-1a
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return ("0000000" + h.toString(16)).slice(-8) + "." + s.length;
+  }
+  function tpSec(ms) { return (ms / 1000).toFixed(2) + "秒"; }
+  // この盤面での最初の設置で「挑戦」を1回数える
+  function tpProgAttempt(key) {
+    if (!key) return;
+    const r = TP_PROG[key] || (TP_PROG[key] = [0, 0, 0, 0]);
+    r[0]++; r[3] = finToday();
+    tpProgSave();
+  }
+  // 完成を記録する。ベストは「ミスなし完成」のときだけ更新。返り値 { best, isBest }
+  function tpProgDone(key, clean, ms) {
+    if (!key) return { best: 0, isBest: false };
+    const r = TP_PROG[key] || (TP_PROG[key] = [1, 0, 0, 0]);
+    let isBest = false;
+    if (clean) {
+      r[1] = Math.min(r[0], r[1] + 1);
+      if (ms > 0 && (!r[2] || ms < r[2])) { isBest = r[2] > 0; r[2] = ms; }
+    }
+    r[3] = finToday();
+    tpProgSave();
+    return { best: r[2], isBest: isBest };
+  }
+  function tpRecordLine(key) {
+    const r = key ? TP_PROG[key] : null;
+    if (!r || !r[0]) return "📊 この形の記録: まだありません";
+    return "📊 この形の記録: 挑戦 " + r[0] + " 回・ミスなし完成 " + r[1] + " 回" + (r[2] ? "・ベスト " + tpSec(r[2]) : "");
+  }
+  function tpResetProgress() {
+    const n = Object.keys(TP_PROG).length;
+    if (!n) { flashHint("消す記録はありません。", false); return; }
+    if (!window.confirm("テンプレ練習の記録（" + n + " 形ぶんの挑戦数・ミスなし完成数・ベストタイム）を消します。元に戻せません。よろしいですか？")) return;
+    TP_PROG = {};
+    try { localStorage.removeItem(TP_PROG_KEY); } catch (e) {}
+    if (G.mode === "honeycup") updateHoneycupStatus();
+    flashHint("テンプレ練習の記録を消しました。", false);
+  }
+
+  // --- 形の解析（必要なミノと組める順）。結果は図の内容ごとに覚えておく ---
+  const tpAnCache = {};
+  function tpAnalyze(form, quick) {
+    if (!TPS || !form || !Array.isArray(form.grid)) return null;
+    const k = tpFormKey(form), c = tpAnCache[k];
+    if (c && !(c.quick && c.status === "limit" && !quick)) return c; // 下調べで打ち切った形だけ、開いたときに本解析し直す
+    let r;
+    try { r = TPS.analyze(form.grid, quick ? { limit: TP_BG_LIMIT } : null); }
+    catch (e) { r = { ok: false, status: "error", why: "解析中にエラーになりました", pieces: [], order: [], types: [] }; }
+    r.quick = !!quick;
+    tpAnCache[k] = r;
+    return r;
+  }
+  function tpUsable(form) { const an = tpAnalyze(form, false); return !!(an && an.ok); }
+  // 形セレクタに付ける ⚠（必要なミノを決められない図）。解析が済んだ形だけ付く。
+  function tpWarnMark(form) {
+    if (!TPS) return "";
+    const c = tpAnCache[tpFormKey(form)];
+    return (c && !c.ok && c.status !== "limit") ? "⚠ " : "";
+  }
+  // いまのテンプレの形を、操作の合間に少しずつ下調べする（セレクタの ⚠ と、自動で次へ進むときの飛ばし先のため）
+  let _tpBgTimer = null;
+  function tpAnalyzeBg() {
+    if (_tpBgTimer) { clearTimeout(_tpBgTimer); _tpBgTimer = null; }
+    if (!TPS) return;
+    const forms = tpForms(), tplAt = tpTmpl;
+    let i = 0, found = false;
+    function slice() {
+      _tpBgTimer = null;
+      if (tplAt !== tpTmpl || G.mode !== "honeycup" || appView !== "game") return;
+      const t0 = performance.now();
+      while (i < forms.length && performance.now() - t0 < 8) {
+        if (!tpAnCache[tpFormKey(forms[i])]) {
+          const r = tpAnalyze(forms[i], true);
+          if (r && !r.ok && r.status !== "limit") found = true;
+        }
+        i++;
+      }
+      if (i < forms.length) { _tpBgTimer = setTimeout(slice, 40); return; }
+      if (found || forms.some(function (f) { return !!tpWarnMark(f); })) {
+        const sel = $("tp-jump");
+        if (!sel || document.activeElement !== sel) buildFormJump(); // 開いているセレクタは作り直さない
+      }
+    }
+    _tpBgTimer = setTimeout(slice, 120);
+  }
+  const TP_PIECE_ORDER = "IOTSZJL";
+  function tpPieceList(types) {
+    const cnt = {};
+    for (let i = 0; i < types.length; i++) cnt[types[i]] = (cnt[types[i]] || 0) + 1;
+    const out = [];
+    for (let i = 0; i < TP_PIECE_ORDER.length; i++) {
+      const p = TP_PIECE_ORDER[i];
+      if (cnt[p]) out.push(cnt[p] > 1 ? (p + "×" + cnt[p]) : p);
+    }
+    return out.join("・");
+  }
+  // 状態欄の「ミノの出し方」の行
+  function tpSupplyLine() {
+    const an = G.hcAn;
+    if (!TPS || !an) return "";
+    if (!an.ok) return "⚠ この図は必要なミノを自動で決められないため、7種ランダムで出します（" + (an.why || "解析できない図") + "）。";
+    const list = tpPieceList(an.types);
+    if (G.hcExact) return "🧩 必要なミノだけが、組める順で来ます: " + list + "（" + an.types.length + "個）";
+    return "🎲 7種ランダムで来ます（必要なミノ: " + list + "）";
+  }
+
+  // --- ミス判定 ---
+  // 設置したミノが目標の内と外にまたがったらミス。「必要なミノだけ」のときは、目標にまったく入らない置き方もミス
+  // （7種ランダムでは不要ミノを捨てる必要があるので、目標の外だけに置くのはミスにしない）。
+  // 返り値: null（ミスではない）/ { out: 目標の外に出たセル, kind: "straddle" | "outside" }
+  function tpJudgePlacement(cells) {
+    if (G.hcDone || !G.hcTarget || !G.hcTarget.length || !G.hcTargetKey) return null;
+    let inT = 0;
+    const out = [];
+    for (let i = 0; i < cells.length; i++) {
+      if (G.hcTargetKey[cells[i][0] + "," + cells[i][1]]) inT++; else out.push([cells[i][0], cells[i][1]]);
+    }
+    if (!out.length) return null;
+    if (inT > 0) return { out: out, kind: "straddle" };
+    if (G.hcExact && G.pieces < G.hcNeed) return { out: out, kind: "outside" };
+    return null;
+  }
+
+  // --- 完成後の自動進行 ---
+  let _tpAutoTimer = null;
+  function tpCancelAuto() { if (_tpAutoTimer) { clearTimeout(_tpAutoTimer); _tpAutoTimer = null; } }
+  function tpScheduleAuto() {
+    tpCancelAuto();
+    if (TP_PREFS.next === "manual") return;
+    const id = G.hcAttempt;
+    _tpAutoTimer = setTimeout(function () {
+      _tpAutoTimer = null;
+      // 形を替えた・戻した・メニューへ戻った・編集を開いた、のどれかなら進めない
+      if (G.mode !== "honeycup" || appView !== "game" || ED.open || G.hcAttempt !== id || !G.hcDone) return;
+      tpAdvance(TP_PREFS.next);
+    }, TP_AUTO_MS);
+  }
+  // 次の出題へ。⚠の形（必要なミノを決められない図）は飛ばす。進める先が無ければ同じ形をもう一度。
+  function tpAdvance(kind) {
+    if (G.mode !== "honeycup") return;
+    const forms = tpForms(), n = forms.length;
+    if (!n) return;
+    let to = hcPracIdx;
+    if (kind === "seq") {
+      for (let d = 1; d < n; d++) { const i = (hcPracIdx + d) % n; if (!TPS || tpUsable(forms[i])) { to = i; break; } }
+    } else if (kind === "rand") {
+      const idx = [];
+      for (let i = 0; i < n; i++) if (i !== hcPracIdx) idx.push(i);
+      finShuffle(idx);
+      for (let j = 0; j < idx.length; j++) { if (!TPS || tpUsable(forms[idx[j]])) { to = idx[j]; break; } }
+    }
+    const moved = (to !== hcPracIdx);
+    hcPracIdx = to;
+    setupHoneycupBoard();
+    flashHint(moved ? ("▶ 次の形へ（" + (to + 1) + " / " + n + "）") : "🔁 同じ形をもう一度。", false);
+  }
+  // 「次の形」操作（N キー / Joy-Con ZR）。完成後の進み方が「ランダムな形へ」ならランダム、それ以外は一覧の次の形。
+  function tpNextAction() {
+    if (G.mode !== "honeycup" || ED.open) return;
+    if (TP_PREFS.next === "rand") honeycupRandomForm(); else honeycupNext(1);
+  }
+  function tpPanelRefresh() {
+    const a = $("tp-supply"); if (a) { a.value = TP_PREFS.supply; a.disabled = !TPS; }
+    const b = $("tp-next"); if (b) b.value = TP_PREFS.next;
+  }
+  function tpSetSupply(v) {
+    if (TP_SUPPLY.indexOf(v) < 0) return;
+    TP_PREFS.supply = v; tpPrefsSave(); tpPanelRefresh();
+    if (G.mode !== "honeycup") return;
+    setupHoneycupBoard(); // 出し方を替えたら、この形を最初から
+    flashHint(v === "exact" ? "🧩 必要なミノだけが、組める順で来ます（この形を最初から）。" : "🎲 7種ランダムで来ます（この形を最初から）。", false);
+  }
+  function tpSetNext(v) {
+    if (TP_NEXT.indexOf(v) < 0) return;
+    TP_PREFS.next = v; tpPrefsSave(); tpPanelRefresh();
+    if (v === "manual") tpCancelAuto();
+    flashHint("完成したら: " + TP_NEXT_LABEL[v] + (v === "manual" ? "" : "（約1秒後に自動で進みます）"), false);
+  }
+
   function setupHoneycupBoard() {
     const form = tpForms()[hcPracIdx];
+    tpCancelAuto(); // 完成後の「自動で次へ」の予約は、盤面を作り直したら必ず取り消す
     // 形の切替では必ず盤面状態を作り直す（ゲームオーバー解除・スタッツ0）。
     // 以前はゲームオーバー後に形を替えても G.over が残り、Rを押すまで動かせなかった。
     G.over = false; G.active = null;
@@ -2619,6 +2861,10 @@
     G.grid = E.emptyGrid();
     G.bag = []; G.queue = []; G.hold = null; G.canHold = true; G.history = [];
     G.hcDone = false; G.hcTrimRows = 0;
+    // この回（盤面を作ってから完成まで）の状態: ミノの出し方・ミス・計測・記録済みか
+    G.hcExact = false; G.hcNeed = 0; G.hcAn = null; G.hcKey = ""; G.hcOrder = null;
+    G.hcMiss = 0; G.hcDirty = false; G.hcBad = []; G.hcT0 = 0;
+    G.hcCounted = false; G.hcRecorded = false; G.hcAttempt = (G.hcAttempt || 0) + 1;
     if (!form) {
       // 表示できる形が無い（すべて非表示など）。空の盤面で操作だけはできる状態にする。
       G.hcTarget = []; G.hcTargetKey = {}; G.hcPrefillKey = {};
@@ -2637,6 +2883,21 @@
     G.hcTarget = pc.target;
     G.hcTargetKey = {}; for (let i = 0; i < pc.target.length; i++) G.hcTargetKey[pc.target[i][0] + "," + pc.target[i][1]] = pc.target[i][2];
     G.hcPrefillKey = {}; for (let i = 0; i < pc.prefill.length; i++) { if (pc.prefill[i][0] < trim) continue; G.hcPrefillKey[pc.prefill[i][0] + "," + pc.prefill[i][1]] = 1; }
+    // 必要なミノだけを、組める順（毎回ランダムな有効順）で先頭に並べる。使い切ったあとは従来どおり 7 種ランダムが続く。
+    // 図からミノを決められない形（⚠）と、出し方が「7種ランダム」のときは何もしない。
+    G.hcKey = tpFormKey(form);
+    G.hcAn = tpAnalyze(form, false);
+    if (G.hcAn && G.hcAn.ok && TP_PREFS.supply === "exact") {
+      let ord = null;
+      try { ord = TPS.reorder(form.grid, G.hcAn, Math.random); } catch (e) { ord = null; }
+      if (!Array.isArray(ord) || ord.length !== G.hcAn.pieces.length) ord = G.hcAn.order;
+      const seq = [];
+      for (let i = 0; i < ord.length; i++) { const p = G.hcAn.pieces[ord[i]]; if (p && E.PIECES[p.piece]) seq.push(p.piece); }
+      if (seq.length === G.hcAn.pieces.length) { G.bag = seq; G.hcExact = true; G.hcNeed = seq.length; G.hcOrder = ord.slice(); }
+    }
+    // 開いて本解析した結果 ⚠ になった形は、形セレクタの表示にも反映する
+    const jsel = $("tp-jump"), jopt = jsel && jsel.options[hcPracIdx];
+    if (jopt && tpWarnMark(form) && jopt.textContent.indexOf("⚠") !== 0) buildFormJump();
     ensureQueue(6); spawnFromQueue();
     updateHoneycupStatus();
     render();
@@ -2691,7 +2952,7 @@
       const f = forms[i];
       const pct = (f.percent != null) ? (" " + f.percent + "%") : "";
       const cm = f.comment ? (" " + f.comment) : "";
-      let label = "形 " + (i + 1) + pct + cm;
+      let label = tpWarnMark(f) + "形 " + (i + 1) + pct + cm; // ⚠=必要なミノを自動で決められない図（7種ランダムで出す）
       if (label.length > 28) label = label.slice(0, 27) + "…";
       html += '<option value="' + i + '">' + tpEscape(label) + "</option>";
     }
@@ -2981,7 +3242,7 @@
     // 「文字入力中」と判定されてゲームのキーが効かなくなるため）
     if (!on && m) { const ae = document.activeElement; if (ae && ae !== document.body && m.contains(ae)) { try { ae.blur(); } catch (e) {} } }
     if (m) m.style.display = on ? "" : "none";
-    if (!on) { ED._painting = false; if (typeof pad !== "undefined" && pad) { pad.prev = {}; pad._plusPrev = false; pad._plusConsumed = true; } }
+    if (!on) { ED._painting = false; if (typeof pad !== "undefined" && pad) { padPrevReset(); pad._plusPrev = false; pad._plusConsumed = true; } }
   }
   function edBuildBrushes() {
     const root = $("tpl-ed-brush"); if (!root || root._built) return; root._built = true;
@@ -3145,7 +3406,12 @@
     if (form.pieces) line2parts.push("使用ミノ: " + form.pieces);
     if (form.comment) line2parts.push(form.comment);
     if (G.hcTrimRows) line2parts.push("※出現位置を塞ぐ土台の上" + G.hcTrimRows + "段を空けています");
-    if (el) el.textContent = line1 + (line2parts.length ? "\n" + line2parts.join("　") : "");
+    // ミノの出し方・この回のミス・この形の記録
+    const more = [];
+    const sup = tpSupplyLine(); if (sup) more.push(sup);
+    if (G.hcMiss) more.push("✗ この回のミス: " + G.hcMiss + " 回（完成しても「ミスあり」として記録）");
+    more.push(tpRecordLine(G.hcKey));
+    if (el) el.textContent = line1 + (line2parts.length ? "\n" + line2parts.join("　") : "") + "\n" + more.join("\n");
     modeLabel.textContent = "テンプレ練習：" + t.title + "（" + (hcPracIdx + 1) + "/" + tpForms().length + "）";
   }
   function startHoneycup() {
@@ -3158,6 +3424,8 @@
     if (!(hcPracIdx >= 0 && hcPracIdx < tpForms().length)) hcPracIdx = 0;
     buildFormJump(); // 現テンプレの形ジャンプ選択肢を再構築
     setupHoneycupBoard();
+    tpPanelRefresh();
+    tpAnalyzeBg(); // このテンプレの形を少しずつ下調べ（形セレクタの ⚠ と、自動で次へ進むときの飛ばし先）
     if (tpForms()[hcPracIdx]) flashHint("灰=土台(配置済み)。薄い色の目標形を組めば完成（ライン消去あり・失敗しても継続可）。一覧でテンプレ、形セレクタや◀▶で配置を切替。", false);
   }
   function honeycupNext(d) { // 形(form)切替
@@ -3202,22 +3470,34 @@
       Object.keys(G.hcPrefillKey).forEach(function (k) { const p = k.split(","); const r = +p[0], c = +p[1]; if (inCleared(r)) return; np[(r + shiftOf(r)) + "," + c] = 1; });
       G.hcPrefillKey = np;
     }
+    // ミスの×印も同じだけ動かす（消えた行の分は除く）。Undo 用に必ず新しい配列へ差し替える
+    if (Array.isArray(G.hcBad) && G.hcBad.length) {
+      const nb = [];
+      for (let i = 0; i < G.hcBad.length; i++) { const b = G.hcBad[i]; if (inCleared(b[0])) continue; nb.push([b[0] + shiftOf(b[0]), b[1]]); }
+      G.hcBad = nb;
+    }
   }
   function toggleHcGuide() {
     settings.hcGuide = !settings.hcGuide;
     const cb = $("set-hc-guide"); if (cb) cb.checked = settings.hcGuide;
-    flashHint(settings.hcGuide ? "🎯 目標ガイド: 表示" : "🙈 目標ガイド: 非表示（暗記チェック）。もう一度Gで表示", false);
+    const gk = keyForAction("guide");
+    flashHint(settings.hcGuide ? "🎯 目標ガイド: 表示" : "🙈 目標ガイド: 非表示（暗記チェック）。" + (gk ? "もう一度 " + gk + " で表示" : "もう一度切り替えると表示"), false);
     render();
   }
   function handleHoneycupLock() {
     const a = G.active;
     pushHistory();
+    // ミス判定（置く場所が目標の内か外か。固定・ライン消去の前の座標で見る）
+    const bad = tpJudgePlacement(E.absCells(a.piece, a.rot, a.px, a.py));
+    // この盤面での最初の設置で「挑戦 1 回」と数える（完成後の継続や、目標の無い盤面では数えない）
+    if (!G.hcCounted && !G.hcDone && G.hcTarget && G.hcTarget.length) { G.hcCounted = true; tpProgAttempt(G.hcKey); }
     // T-Spin判定（統計・ラベル用。固定前の盤面で判定）
     let spin = "none";
     if (a.piece === "T" && G.lastRotation) spin = E.tSpinType(G.grid, a, G.lastKick);
     E.lock(G.grid, a.piece, a.rot, a.px, a.py);
     G.pieces++;
     if (spin !== "none") G.tspins++;
+    if (bad) { G.hcMiss++; G.hcDirty = true; G.hcBad = (G.hcBad || []).concat(bad.out); } // 赤い×を出すセル（消去時は hcShiftAfterClear が一緒に動かす）
     // 完成判定は「ライン消去の前」に行う（消去でセルが消えても拾えるように）。
     // 失敗(目標外=はみ出し)でも止めず継続する。完成＝目標セルが全部埋まったとき（はみ出しは不問）。
     const cnt = honeycupCount();
@@ -3229,11 +3509,31 @@
     if (cl.cleared > 0) { G.lines += cl.cleared; if (boardEmpty()) { G.pcs++; clMsg = (clMsg ? clMsg + " " : "") + "パーフェクトクリア！🎉"; } }
     G.active = null;
     if (justDone) {
-      G.hcDone = true; sfx("perfect"); showCompletion("✓ 完成！");
+      G.hcDone = true; G.hcBad = []; // 完成したら×は消す
+      // 記録: ミスなしで完成したか／かかった時間（最初の操作から）。1回の盤面につき1度だけ記録する
+      const clean = !G.hcDirty;
+      const ms = G.hcT0 ? Math.max(0, Math.round(performance.now() - G.hcT0)) : 0;
+      let rec = null;
+      if (!G.hcRecorded) { G.hcRecorded = true; rec = tpProgDone(G.hcKey, clean, ms); }
+      sfx("perfect"); showCompletion(clean ? "✓ ミスなし完成！" : "完成（ミス " + G.hcMiss + "）");
       const t = tpCurTemplate(), form = tpForms()[hcPracIdx];
       const pct = (form && form.percent != null) ? ("（成功率 " + form.percent + "%）") : "";
-      flashHint("✓ 完成！ " + (t ? t.title : "") + " 形" + (hcPracIdx + 1) + pct +
-        (cl.cleared > 0 ? "　＋" + cl.cleared + "ライン消去" : "") + "。そのまま継続できます／R=やり直し／「次の形」で次へ。", false);
+      const head = clean
+        ? "✓ ミスなし完成！" + (ms ? " " + tpSec(ms) : "") + (rec && rec.isBest ? "（ベスト更新）" : (rec && rec.best && rec.best < ms ? "（ベスト " + tpSec(rec.best) + "）" : ""))
+        : "完成（ミス " + G.hcMiss + " 回）";
+      const tail = (TP_PREFS.next === "manual")
+        ? "そのまま継続できます／R=やり直し／" + (keyForAction("next") || "▶") + "=次の形へ。"
+        : "まもなく「" + TP_NEXT_LABEL[TP_PREFS.next] + "」。";
+      flashHint(head + " " + (t ? t.title : "") + " 形" + (hcPracIdx + 1) + pct +
+        (cl.cleared > 0 ? "　＋" + cl.cleared + "ライン消去" : "") + "。" + tail, false);
+      updateHoneycupStatus(); // 状態欄の「この形の記録」を更新
+      tpScheduleAuto();
+    } else if (bad) {
+      // ミス: 音と赤い×で知らせる（止めない）。↩ で取り消して置き直せるが、この回は「ミスあり」として記録する
+      sfx("wrong");
+      const uk = keyForAction("undo");
+      flashHint("✗ 目標の外に " + bad.out.length + " マス出ています（赤い×）。↩" + (uk ? "(" + uk + ")" : "") + " で取り消して置き直せます（この回はミスあり）。", true);
+      updateHoneycupStatus();
     } else {
       if (cl.cleared > 0) clearSfx(spin, cl.cleared, boardEmpty());
       if (clMsg) flashHint(clMsg + "！", false);
@@ -3302,6 +3602,21 @@
         bctx.strokeStyle = "rgba(255,255,255,0.35)";
         bctx.lineWidth = 1;
         bctx.strokeRect(c * CELL + 3.5, r * CELL + 3.5, CELL - 7, CELL - 7);
+      }
+      bctx.restore();
+    }
+    // テンプレ練習: 目標の外に出たセルに赤い×（ガイド非表示でも出す。完成したら消える）
+    if (G.mode === "honeycup" && G.hcBad && G.hcBad.length && !G.hcDone) {
+      bctx.save();
+      bctx.strokeStyle = "#ff3b5c"; bctx.lineWidth = 3; bctx.lineCap = "round";
+      for (let i = 0; i < G.hcBad.length; i++) {
+        const r = G.hcBad[i][0], c = G.hcBad[i][1];
+        if (r < 0 || r >= ROWS || c < 0 || c >= COLS) continue;
+        const x = c * CELL, y = r * CELL, m = Math.round(CELL * 0.26);
+        bctx.beginPath();
+        bctx.moveTo(x + m, y + m); bctx.lineTo(x + CELL - m, y + CELL - m);
+        bctx.moveTo(x + CELL - m, y + m); bctx.lineTo(x + m, y + CELL - m);
+        bctx.stroke();
       }
       bctx.restore();
     }
@@ -3534,19 +3849,25 @@
     rot180: { btn: [3] },                          // X = 180°
     hold:   { btn: [2, 4, 5] },                    // Y / L / R = ホールド
     undo:   { btn: [8, 6] },                        // - / ZL = 一手戻す
-    reset:  { btn: [9] },                            // + のみ = リセット（ZRは割り当てなし。誤リセット防止）
+    reset:  { btn: [9] },                            // + のみ = リセット（ZRはリセットに使わない。誤リセット防止）
+    next:   { btn: [7] },                            // ZR = 次の形（テンプレ練習）
+    guide:  { btn: [11] },                           // 右スティック押し込み = 目標ガイドの表示切替（テンプレ練習）
   };
   // キーボード既定（複数キー可）。localStorageでユーザー上書き可。
   const KEYMAP_DEFAULT = {
     left: ["ArrowLeft"], right: ["ArrowRight"], soft: ["ArrowDown"], hard: [" "],
     cw: ["ArrowUp", "x", "X"], ccw: ["z", "Z", "Control"], rot180: ["a", "A"],
     hold: ["Shift", "c", "C"], undo: ["Backspace", "u", "U"], reset: ["r", "R"],
+    next: ["n", "N"], guide: ["g", "G"],
   };
+  // 追加した操作（next / guide）は一覧の最後に置く。キーが重なったときは、前からある操作が優先される（actionForKey）。
   const ACTIONS = [
     { k: "left", label: "左移動" }, { k: "right", label: "右移動" }, { k: "soft", label: "ソフトドロップ" },
     { k: "hard", label: "ハードドロップ" }, { k: "cw", label: "右回転" }, { k: "ccw", label: "左回転" },
     { k: "rot180", label: "180°回転" }, { k: "hold", label: "ホールド" }, { k: "undo", label: "一手戻す" }, { k: "reset", label: "リセット" },
+    { k: "next", label: "次の形（テンプレ練習）" }, { k: "guide", label: "ガイド切替（テンプレ練習）" },
   ];
+  const NEW_ACTIONS = ["next", "guide"]; // v83 で追加。保存済みの割当と重なる既定値は外す（下の移行処理）
   function loadMap(lsKey, def) {
     try {
       const s = JSON.parse(localStorage.getItem(lsKey) || "null");
@@ -3564,6 +3885,32 @@
     saveMap("tt_padmap_v1", PAD_MAP);
   }
   let KEYMAP = loadMap("tt_keymap_v1", KEYMAP_DEFAULT);
+  // そのキー／パッドのボタンを使っている「従来からある操作」（except は除く）。無ければ ""
+  function keyOwner(k, except) {
+    for (let i = 0; i < ACTIONS.length; i++) {
+      const a = ACTIONS[i].k;
+      if (a !== except && NEW_ACTIONS.indexOf(a) < 0 && Array.isArray(KEYMAP[a]) && KEYMAP[a].indexOf(k) >= 0) return a;
+    }
+    return "";
+  }
+  function padBtnOwner(b, except) {
+    for (let i = 0; i < ACTIONS.length; i++) {
+      const a = ACTIONS[i].k, m = PAD_MAP[a];
+      if (a !== except && NEW_ACTIONS.indexOf(a) < 0 && m && Array.isArray(m.btn) && m.btn.indexOf(b) >= 0) return a;
+    }
+    return "";
+  }
+  // 追加した操作（next / guide）の割当が、従来からある操作と重なったら、追加した操作の側を外す。
+  // （以前から N・G・ZR・右スティック押し込みを別の操作に割り当てていた人の設定を優先する。
+  //   パッドは重なると1回の押下で両方が動いてしまうため、必ずどちらか一方にする）
+  function mapDedupeNew() {
+    NEW_ACTIONS.forEach(function (a) {
+      if (Array.isArray(KEYMAP[a])) KEYMAP[a] = KEYMAP[a].filter(function (k) { return !keyOwner(k, a); });
+      const m = PAD_MAP[a];
+      if (m && Array.isArray(m.btn)) m.btn = m.btn.filter(function (b) { return !padBtnOwner(b, a); });
+    });
+  }
+  mapDedupeNew();
   let captureKeyAction = null, capturePadAction = null;
   function actionForKey(k) {
     for (let i = 0; i < ACTIONS.length; i++) { const a = ACTIONS[i].k; if (KEYMAP[a] && KEYMAP[a].indexOf(k) >= 0) return a; }
@@ -3595,6 +3942,10 @@
     if (active && !pad.prev[key]) fn();
     pad.prev[key] = active;
   }
+  // 画面を切り替えたとき（メニュー⇄ゲーム・エディタを閉じる）のエッジ状態リセット。
+  // 「次の形／ガイド切替」だけは押下中の扱いで始め、離してから押し直すまで動かさない
+  // （エディタは ZR を回転に使う。押したまま閉じても、練習中の形が切り替わらないように）。
+  function padPrevReset() { pad.prev = { next: true, guide: true }; }
   function pollGamepad(now) {
     if (!pad.enabled || !navigator.getGamepads) return;
     const pads = navigator.getGamepads();
@@ -3613,9 +3964,19 @@
     if (capturePadAction) {
       for (let i = 0; i < gp.buttons.length; i++) {
         if (gp.buttons[i].pressed && !(pad._capPrev && pad._capPrev[i])) {
-          PAD_MAP[capturePadAction] = { btn: [i] };
-          saveMap("tt_padmap_v1", PAD_MAP);
           const done = capturePadAction; capturePadAction = null; pad._capPrev = null;
+          const isNew = NEW_ACTIONS.indexOf(done) >= 0;
+          // 追加した操作（次の形／ガイド切替）には、ほかの操作で使用中のボタンを割り当てない（1回の押下で両方が動くため）
+          const own = isNew ? padBtnOwner(i, done) : "";
+          if (own) {
+            buildControlsPanel();
+            flashHint("そのボタンは「" + labelOf(own) + "」に使われています。先にそちらの割り当てを変えてください。", true);
+            return;
+          }
+          PAD_MAP[done] = { btn: [i] };
+          if (isNew) NEW_ACTIONS.forEach(function (o) { const m = PAD_MAP[o]; if (o !== done && m && Array.isArray(m.btn)) m.btn = m.btn.filter(function (b) { return b !== i; }); });
+          mapDedupeNew(); // 従来の操作に割り当てたボタンが 次の形／ガイド切替 と重なったら、そちらを外す
+          saveMap("tt_padmap_v1", PAD_MAP);
           buildControlsPanel();
           flashHint("「" + labelOf(done) + "」のパッドボタンを設定しました。", false);
           return;
@@ -3664,6 +4025,8 @@
     padEdge(gp, "rot180", PAD_MAP.rot180, function () { tryRotate180(); });
     padEdge(gp, "hard", PAD_MAP.hard, hardDrop);
     padEdge(gp, "undo", PAD_MAP.undo, undo);
+    padEdge(gp, "next", PAD_MAP.next, tpNextAction);                                           // ZR: 次の形（テンプレ練習のみ）
+    padEdge(gp, "guide", PAD_MAP.guide, function () { if (G.mode === "honeycup") toggleHcGuide(); }); // 右スティック押し込み: ガイド切替
     // ＋ボタン: タップ=リセット / 長押し(700ms)=メニューへ戻る
     const plusOn = padOn(gp, PAD_MAP.reset);
     if (plusOn && !pad._plusPrev) { pad._plusStart = now; pad._plusConsumed = false; }
@@ -3686,7 +4049,7 @@
 
   // ===== 操作設定（キー/パッドのリマップUI） =====
   const KEY_DISP = { " ": "Space", "ArrowLeft": "←", "ArrowRight": "→", "ArrowUp": "↑", "ArrowDown": "↓", "Control": "Ctrl", "Backspace": "⌫", "Shift": "Shift", "Escape": "Esc" };
-  const PAD_BTN_NAME = { 0: "B", 1: "A", 2: "Y", 3: "X", 4: "L", 5: "R", 6: "ZL", 7: "ZR", 8: "−", 9: "＋", 10: "L押", 11: "Rヤ", 12: "↑", 13: "↓", 14: "←", 15: "→", 16: "Home" };
+  const PAD_BTN_NAME = { 0: "B", 1: "A", 2: "Y", 3: "X", 4: "L", 5: "R", 6: "ZL", 7: "ZR", 8: "−", 9: "＋", 10: "L押", 11: "R押", 12: "↑", 13: "↓", 14: "←", 15: "→", 16: "Home" };
   function keyDisp(keys) {
     if (!keys || !keys.length) return "（なし）";
     return keys.map(function (k) { return KEY_DISP[k] || (k.length === 1 ? k.toUpperCase() : k); }).join(" / ");
@@ -3737,6 +4100,8 @@
     else if (act === "hold") holdPiece();
     else if (act === "undo") undo();
     else if (act === "reset") doReset();
+    else if (act === "next") tpNextAction();                                 // テンプレ練習: 次の形
+    else if (act === "guide") { if (G.mode === "honeycup") toggleHcGuide(); } // テンプレ練習: 目標ガイドの表示切替
   }
   // 文字を打ち込む要素にフォーカスがあるか（チェックボックス・セレクト・ボタンは含めない）
   function isTextEntry(el) {
@@ -3769,14 +4134,25 @@
     // キー割り当て取得中：次の打鍵を採用（Escで取消）
     if (captureKeyAction) {
       e.preventDefault();
+      const done = captureKeyAction; captureKeyAction = null;
+      let msg = "キー設定を取り消しました。", err = false;
       if (e.key !== "Escape") {
         // 英字1文字は大文字小文字の両方を登録（CapsLock/Shiftでも反応するように）
-        KEYMAP[captureKeyAction] = (e.key.length === 1 && /[a-z]/i.test(e.key)) ? [e.key.toLowerCase(), e.key.toUpperCase()] : [e.key];
-        saveMap("tt_keymap_v1", KEYMAP);
+        const keys = (e.key.length === 1 && /[a-z]/i.test(e.key)) ? [e.key.toLowerCase(), e.key.toUpperCase()] : [e.key];
+        const isNew = NEW_ACTIONS.indexOf(done) >= 0;
+        // 追加した操作（次の形／ガイド切替）には、ほかの操作で使用中のキーを割り当てない（押しても従来の操作しか動かないため）
+        const own = isNew ? (keyOwner(keys[0], done) || keyOwner(keys[keys.length - 1], done)) : "";
+        if (own) { msg = "そのキーは「" + labelOf(own) + "」に使われています。先にそちらの割り当てを変えてください。"; err = true; }
+        else {
+          KEYMAP[done] = keys;
+          if (isNew) NEW_ACTIONS.forEach(function (o) { if (o !== done && Array.isArray(KEYMAP[o])) KEYMAP[o] = KEYMAP[o].filter(function (k) { return keys.indexOf(k) < 0; }); });
+          mapDedupeNew(); // 従来の操作に割り当てたキーが 次の形／ガイド切替 と重なったら、そちらを外す
+          saveMap("tt_keymap_v1", KEYMAP);
+          msg = "「" + labelOf(done) + "」のキーを設定しました。";
+        }
       }
-      const done = captureKeyAction; captureKeyAction = null;
       buildControlsPanel();
-      flashHint(e.key === "Escape" ? "キー設定を取り消しました。" : ("「" + labelOf(done) + "」のキーを設定しました。"), false);
+      flashHint(msg, err);
       return;
     }
     // テンプレ編集中はエディタが入力を占有（ブラシ/カーソル/取消/保存）
@@ -3790,8 +4166,7 @@
     // ゲーム中：Esc または M でメニューへ戻る（Cmd+M などの修飾キー付きはブラウザ/OS のショートカットなので除く）
     const noMod = !e.metaKey && !e.ctrlKey && !e.altKey;
     if (e.key === "Escape" || (noMod && (e.key === "m" || e.key === "M"))) { e.preventDefault(); showMenu(); return; }
-    // テンプレ練習：G キーで目標ガイドの表示/非表示を切替（暗記チェック用）
-    if (noMod && G.mode === "honeycup" && (e.key === "g" || e.key === "G")) { e.preventDefault(); toggleHcGuide(); return; }
+    // （テンプレ練習の G＝ガイド切替・N＝次の形 は、操作設定で変えられる通常の操作として下で処理する）
     // 最適化（通常）: H キーで答えの見せ方を切替（表示 → 手数だけ → 非表示）。H を操作に割り当てている場合はそちらを優先
     if (noMod && G.mode === "finesse" && !G.finesseTimed && (e.key === "h" || e.key === "H") && !actionForKey(e.key)) {
       e.preventDefault();
@@ -3809,6 +4184,10 @@
     // 長押しでページがスクロールしたりする）。
     if (e.repeat) { if (act) e.preventDefault(); return; }
     if (!act) return;
+    // 次の形／ガイド切替 は、修飾キーとの同時押し（Ctrl+G＝ブラウザの検索 など）では動かさない
+    //（Ctrl は左回転に割り当てているので上の判定を通るが、盤面を切り替える操作を巻き込まないようにする）
+    if (NEW_ACTIONS.indexOf(act) >= 0 &&
+        ((e.metaKey && e.key !== "Meta") || (e.ctrlKey && e.key !== "Control") || (e.altKey && e.key !== "Alt"))) return;
     e.preventDefault();
     doKeyAction(act);
   });
@@ -3845,7 +4224,9 @@
     if (fp) fp.style.display = (mode === "finesse") ? "" : "none";
     // 最適化の間だけヒント欄の高さを固定する目印（スマホで、文の行数が変わるたびに直下のタッチボタンがずれるのを防ぐ。css 側）
     if (g) g.classList.toggle("fin-mode", mode === "finesse" || mode === "finesse20");
-    pad.prev = {}; menuNav.dir = ""; // 画面切替でパッドのエッジ状態をリセット（押しっぱなし誤爆防止）
+    // テンプレ練習も同じ（ミスの知らせ・完成の文で行数が変わる）
+    if (g) g.classList.toggle("tp-mode", mode === "template");
+    padPrevReset(); menuNav.dir = ""; // 画面切替でパッドのエッジ状態をリセット（押しっぱなし誤爆防止）
   }
   function showMenu() {
     appView = "menu";
@@ -3858,7 +4239,7 @@
     if (g) { const ae = document.activeElement; if (ae && ae !== document.body && g.contains(ae)) { try { ae.blur(); } catch (e) {} } }
     if (g) g.style.display = "none";
     if (m) m.style.display = "";
-    pad.prev = {}; menuNav.dir = "";
+    padPrevReset(); menuNav.dir = "";
     setMenuFocus(menuIdx); // フォーカスを再表示
   }
 
@@ -3895,7 +4276,7 @@
   }
   // 決定後にゲームへ移った直後、押しっぱなしのパッドボタンが即発火しないよう、現在状態を「既読」にする
   function syncPadPrev(gp) {
-    ["hard", "cw", "ccw", "rot180", "hold", "undo", "reset"].forEach(function (k) { pad.prev[k] = padOn(gp, PAD_MAP[k]); });
+    ["hard", "cw", "ccw", "rot180", "hold", "undo", "reset", "next", "guide"].forEach(function (k) { pad.prev[k] = padOn(gp, PAD_MAP[k]); });
   }
   // メニュー画面のゲームパッド操作：十字/スティックで移動・A(右回転ボタン)で決定
   function pollMenu(gp, now) {
@@ -3948,6 +4329,11 @@
     if ($("btn-hc-next")) $("btn-hc-next").addEventListener("click", function () { honeycupNext(1); });
     if ($("btn-hc-rand")) $("btn-hc-rand").addEventListener("click", honeycupRandomForm);
     if ($("tp-jump")) $("tp-jump").addEventListener("change", function (e) { honeycupJumpForm(Number(e.target.value)); });
+    // ミノの出し方／完成後の進み方／記録の消去
+    if ($("tp-supply")) $("tp-supply").addEventListener("change", function (e) { tpSetSupply(e.target.value); });
+    if ($("tp-next")) $("tp-next").addEventListener("change", function (e) { tpSetNext(e.target.value); });
+    if ($("btn-tp-reset")) $("btn-tp-reset").addEventListener("click", function () { tpResetProgress(); try { this.blur(); } catch (e) {} });
+    tpPanelRefresh();
     tpLoadUserIntoTemplates(); // 保存済みの取込フォームを「ユーザー取込」テンプレに復元
     tpLoadCustomIntoList();    // 自作テンプレ(localStorage)を一覧へ反映
     buildTemplateList(); // テンプレ一覧を描画
@@ -4272,5 +4658,39 @@
     state: function () { return { mode: G.mode, tmpl: tpTmpl, idx: hcPracIdx, targetTotal: G.hcTarget ? G.hcTarget.length : 0, prefill: G.hcPrefillKey ? Object.keys(G.hcPrefillKey).length : 0, done: G.hcDone, count: honeycupCount() }; },
     fillTarget: function () { if (!G.hcTarget) return false; for (let i = 0; i < G.hcTarget.length; i++) { const t = G.hcTarget[i]; G.grid[t[0]][t[1]] = hcPieceColor(t[2]); } return true; },
     count: function () { return honeycupCount(); },
+    // --- v83 検証用 ---
+    solverOn: function () { return !!TPS; },
+    v83: function () {
+      const an = G.hcAn;
+      return { exact: !!G.hcExact, need: G.hcNeed, key: G.hcKey, miss: G.hcMiss, dirty: !!G.hcDirty, bad: (G.hcBad || []).map(function (b) { return b[0] + "," + b[1]; }),
+        t0: G.hcT0, counted: !!G.hcCounted, recorded: !!G.hcRecorded, attempt: G.hcAttempt, pieces: G.pieces, done: !!G.hcDone, over: !!G.over,
+        active: G.active ? G.active.piece : null, queue: G.queue.slice(), bag: G.bag.slice(), hold: G.hold,
+        an: an ? { ok: an.ok, status: an.status, why: an.why, types: (an.types || []).join(""), n: (an.pieces || []).length } : null,
+        autoPending: !!_tpAutoTimer };
+    },
+    analysis: function () { return G.hcAn; },
+    order: function () { return G.hcOrder ? G.hcOrder.slice() : null; }, // 今回ミノを出す順（解析結果 pieces の番号）
+    prefs: function () { return { supply: TP_PREFS.supply, next: TP_PREFS.next }; },
+    setSupply: function (v) { tpSetSupply(v); return TP_PREFS.supply; },
+    setNext: function (v) { tpSetNext(v); return TP_PREFS.next; },
+    progress: function () { return JSON.parse(JSON.stringify(TP_PROG)); },
+    setProgress: function (o) { TP_PROG = o || {}; if (G.mode === "honeycup") updateHoneycupStatus(); },
+    advance: function (kind) { tpAdvance(kind || TP_PREFS.next); return hcPracIdx; }, // 完成後の自動進行を、待ち時間なしで実行
+    nextAction: function () { tpNextAction(); return hcPracIdx; },
+    jump: function (i) { honeycupJumpForm(i); return hcPracIdx; },
+    warnMarks: function () { return tpForms().map(function (f) { return tpWarnMark(f) ? 1 : 0; }); },
+    // 目標どおりに1個置く（検証用）: cells=[[row,col]×4] に一致する向き・位置を探して固定する。置けなければ false
+    place: function (cells) {
+      const a = G.active; if (!a) return false;
+      const want = E.cellKey(cells);
+      for (let rot = 0; rot < 4; rot++) for (let px = -3; px < COLS + 1; px++) for (let py = -3; py < ROWS; py++) {
+        if (E.collide(G.grid, a.piece, rot, px, py)) continue;
+        if (E.cellKey(E.absCells(a.piece, rot, px, py)) !== want) continue;
+        startTimerIfNeeded();
+        G.active = { piece: a.piece, rot: rot, px: px, py: py };
+        lockPiece(); return true;
+      }
+      return false;
+    },
   };
 })();

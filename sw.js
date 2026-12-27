@@ -5,7 +5,7 @@
 //  オフライン時のみキャッシュから配信する。これにより更新が確実に届き、かつオフラインでも起動できる。
 //  キャッシュ名(バージョン)を変えると旧キャッシュは activate 時に破棄される。
 // ============================================================
-const CACHE = 'tetris-practice-v82';
+const CACHE = 'tetris-practice-v83';
 
 const CORE = [
   './',
@@ -23,6 +23,7 @@ const CORE = [
   './js/templates_midgame.js',
   './js/templates_lst.js',
   './js/finesse.js',
+  './js/tp_solver.js',
   './js/app.js',
   './icon-180.png',
   './icon-192.png',
