@@ -1401,7 +1401,9 @@
     const lockedOrder = (G.mode === "template") &&
       (tplType() === "steps" || tplType() === "fsteps" || (G.template && G.template.queue));
     startTimerIfNeeded();
-    if (!G.active || G.over || !G.canHold || lockedOrder) return;
+    // LST積みでは「1 ミノにつき 1 回」の制限を掛けない（置き間違いは固定されないので、何度入れ替えても得をしない。
+    // 制限があると、置けるミノを自分でホールドしたあと「置けないミノが出たのに入れ替えられない」状態になる）
+    if (!G.active || G.over || (!G.canHold && G.mode !== "lst") || lockedOrder) return;
     // LST積み: ホールドはレベル3（ランダム順）だけ。レベル1・2は決まった順に置く練習なので使わない
     if (G.mode === "lst" && LSTS.level < 3) {
       if (G.lst) { G.lst.fb = { text: "このレベルではホールドを使いません（レベル3で使えます）" }; lstHint(); }
@@ -4395,7 +4397,9 @@
   }
   // いまのミノが「まだ置けない」理由（置けるなら ""）。出現時の案内と、置いたときの判定の両方で使う。
   function lstNotReady(piece, tg) {
-    if (!tg) return (piece === "I") ? "I は井戸が 4 段たまってから使います。先に T を入れます。" : "このミノはいま置く場所がありません。";
+    // I に置く場所が無いのは「井戸 3 段・このラウンドの T がまだ」のときだけ（レベル3 で T をホールドしていると、I が T より先に出る）。
+    // 見た目は 1 列あいた段が 4 段以上あるが、その列の上 2 段は T の穴なので、理由は段数ではなく「T が先」と書く。
+    if (!tg) return (piece === "I") ? "I は、このラウンドの T を入れたあとに使います。" : "このミノはいま置く場所がありません。";
     if (tg.part === "t") {
       const u = lstUnit();
       return (u.wall && u.roof) ? "" : "T は壁と屋根を置いたあとに入れます。";
@@ -4419,19 +4423,25 @@
     let body = "";
     if (a) {
       const tg = lstTargetFor(a.piece), wait = lstNotReady(a.piece, tg);
-      if (wait) body = wait + lstHoldTip();
+      // 直前の ✗ が同じ理由を言っているときは、理由をくり返さない（ホールドの案内だけ続ける）
+      if (wait) body = ((L.fb && L.fb.text.indexOf(wait) >= 0) ? "" : wait) + lstHoldTip();
       else if (tg.part === "i") body = "【I】縦にして、空いている列（井戸）へ → テトリス。";
       else if (tg.part === "t") {
-        body = "【T】縦（出っ張りを" + side + "）にして穴へ落とし、底で" + (tg.sp.tEntry.dir < 0 ? "左" : "右") + "回転 → そのまま確定で T-Spin ダブル。";
+        // 操作名で書く（「落とす」だけだとドロップボタンと読めてしまう）: ↓＝ソフトドロップ、ドロップ＝ハードドロップ
+        body = "【T】縦（出っ張りを" + side + "）で ↓ を底まで → " + (tg.sp.tEntry.dir < 0 ? "左" : "右") + "回転 → ドロップで確定。";
       } else if (tg.part === "wall") body = "【壁】" + a.piece + " ミノを" + side + "端へ。";
       else body = "【屋根】" + a.piece + " ミノを壁の反対側へ（T の穴にフタをする）。";
     } else if (G.over) body = "ミノを出せなくなりました。" + (keyForAction("reset") || "「リセット」") + " でやり直し。";
-    flashHint((L.fb ? L.fb.text + " ｜ " : "") + body, !!(L.fb && L.fb.bad));
+    flashHint([L.fb ? L.fb.text : "", body].filter(Boolean).join(" ｜ "), !!(L.fb && L.fb.bad));
   }
   function lstModeLabel() { return "LST積み∞（" + (LSTS.side === "L" ? "左" : "右") + "・レベル" + LSTS.level + "）"; }
   function lstStatus() {
     const L = G.lst;
-    if (L) setTa("連続 TSD " + L.streak + " ｜ 最高 " + LSTS.best[LSTS.level - 1] + " ｜ 井戸 " + Math.min(L.b, 4) + "/4");
+    // 井戸の段数は「あと何回でテトリスか」で書く（盤面の見た目の段数は T の穴の分だけ多く見えるため、n/4 だと食い違って見える）
+    // 井戸は T-Spin ダブル 2 回（Q → P → Q）で 1 段ふえ、4 段で I が使える。Q0 から数えて 8 回。
+    const left = L ? Math.max(0, (4 - L.b) * 2 - (L.st === "P" ? 1 : 0)) : 0;
+    if (L) setTa("連続 TSD " + L.streak + " ｜ 最高 " + LSTS.best[LSTS.level - 1] + " ｜ " +
+      (L.b >= 4 ? "I でテトリス！" : "テトリスまであと " + left + " 回"));
     lstPanelRefresh();
   }
   function lstPanelRefresh() {
@@ -4467,7 +4477,7 @@
     if (!why) {
       const hit = E.cellKey(E.absCells(a.piece, a.rot, a.px, a.py)) === E.cellKey(tg.cells);
       if (tg.part === "t") {
-        if (!hit) why = "T の位置が違います。穴の底で回して入れます。";
+        if (!hit) why = "T は ↓ で底まで下ろしてから回します（先にドロップしない）。";
         else if (!G.lastRotation || E.tSpinType(G.grid, a, G.lastKick) !== "full") why = "回転入れになっていません。穴の底で回してから、そのまま確定します。";
       } else if (!hit) {
         why = (tg.part === "wall" ? "壁" : tg.part === "roof" ? "屋根" : "I") + "の位置が違います" + (LSTS.guide ? "（黄色の枠へ）。" : "。");
@@ -4544,8 +4554,11 @@
   }
   function lstResetStats() {
     if (!(LSTS.tsd || LSTS.tetris || LSTS.best[0] || LSTS.best[1] || LSTS.best[2])) return;
-    if (!window.confirm("LST積みの記録（最高連続・累計）を消します。よろしいですか？")) return;
+    const live = !!(G.mode === "lst" && G.lst && G.lst.streak);
+    if (!window.confirm("LST積みの記録（最高連続・累計）を消します。" + (live ? "いまの連続も 0 に戻ります。" : "") + "よろしいですか？")) return;
     LSTS.best = [0, 0, 0]; LSTS.tsd = 0; LSTS.tetris = 0;
+    // 進行中の連続も 0 に戻す（残すと、消す前の分がそのまま新しい最高記録として保存し直される）
+    if (G.lst) G.lst.streak = 0;
     lstSave(); lstStatus();
   }
   // 検証用フック（画面からは使わない）

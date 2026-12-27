@@ -345,6 +345,8 @@ html { overflow-y: scroll; }
   .tp-mode .hint::before, .tp-mode .hint::after,
   .lst-mode .hint::before, .lst-mode .hint::after { content: ""; flex: 1 0 0px; }
   .tp-mode .hint, .lst-mode .hint { height: calc(1.45em * 4 + 14px); }
+  /* LST積み∞: 盤面下の 1 行（連続・最高・テトリスまでの回数）がスマホ幅からはみ出さない大きさにする */
+  .lst-mode .ta-time { font-size: 13px; letter-spacing: 0; }
   .touchpad {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
