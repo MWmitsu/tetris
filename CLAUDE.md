@@ -19,6 +19,10 @@ SRS（ぷよぷよテトリス2互換）準拠の**練習特化**テトリスWeb
 - `catalog.js` / `catalog_data.js` … セットアップ一覧・初期データ
 - `templates*.js` … ドリル／完成形テンプレ
 - `finesse.js` / `honeycup*.js` … 操作最適化・特殊配列
+- `tp_solver.js` … テンプレ練習の「必要なミノだけ出す」ための解析（形 → 置く順）。`TT_TPSOLVE.selfTest()`
+- `lst_loop.js` … LST積み∞ の座標表と検算。`TT_LST.selfTest()`
+- `das_drill.js` … DAS練習の出題と判定（時刻を引数に取る純関数）。`TT_DASDRILL.selfTest()`
+- js ファイルを足したら、`index.html` の読込（`?v=NN`）と `sw.js` の `CORE` の両方に加える。
 
 ## 守ってほしいこと（品質）
 - **正確性が命の箇所は壊さない**: `engine.js` のSRS回転／壁蹴りテーブル、`fumen.js` のデコーダは検証済み（公式SRS突合・本家3000件一致）。変更時は必ず動作確認し、結果を提示すること。
