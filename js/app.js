@@ -1189,7 +1189,7 @@
     // LST積み: 置き間違いは固定されず同じミノが出直すので、「戻す」は使わない（状態のずれを作らない）
     if (G.mode === "lst") { if (G.lst) { G.lst.fb = { text: "LST積みでは「戻す」は使いません（置き間違いは固定されません）" }; lstHint(); } return; }
     // DAS練習: 時間を測る練習なので「戻す」は使わない（やり直しはリセット）
-    if (G.mode === "dasdrill") { dasSay("DAS練習では「戻す」は使いません（" + (keyForAction("reset") ? keyForAction("reset") + "＝" : "リセットで") + "同じ問題をやり直し）。"); return; }
+    if (G.mode === "dasdrill") { const rs = keyPadWords("reset"); dasSay("DAS練習では「戻す」は使いません（" + (rs ? rs + "＝" : "リセットで") + "同じ問題をやり直し）。"); return; }
     if (G.history.length === 0) return;
     // 時間制モードは終了後（完走・時間切れ・ゲームオーバー）に戻せない。
     // 戻せると計測が止まったまま続行でき、40LINEのベストが0分00秒00で保存されてしまう。
@@ -1345,7 +1345,7 @@
       // フィネスの横移動はセル単位でなく「押下1回=1アクション」で数える（DASは1回）。
       // 計数は離散押下点（pressMove / パッド方向確定 / タッチ左右）で行うため、ここでは数えない。
       if (dy > 0 && G.mode === "finesse") G._finSoft = true; // ソフトドロップを使った印（ミス診断を控えめにするため。記録のみ）
-      if (dx && G.das) dasNoteMove(); // DAS練習: ②が最初に横へ動いた時刻を控える（記録のみ）
+      if (dx && G.das) dasNoteMove(dx); // DAS練習: ②が最初に壁の向きへ動いた時刻を控える（記録のみ）
       render(); return true;
     }
     return false;
@@ -2903,15 +2903,17 @@
     const b = $("tp-next"); if (b) b.value = TP_PREFS.next;
     tpKeyNotes();
   }
+  // 操作のキー名とパッドのボタン名を並べた表記（例: 「N キー／Joy-Con ZR」）。割当を外しているほうは出さない
+  function keyPadWords(act) {
+    const k = keyForAction(act);
+    let p = (PAD_MAP[act] && padDisp(PAD_MAP[act]) !== "（なし）") ? padDisp(PAD_MAP[act]) : "";
+    // 説明文では、操作設定の短い表記（L押・R押）を読み下す
+    p = p.replace(/L押/g, "左スティック押し込み").replace(/R押/g, "右スティック押し込み");
+    return [k ? k + " キー" : "", p ? "Joy-Con " + p : ""].filter(Boolean).join("／");
+  }
   // パネルの説明文に出すキー／ボタン名を、いまの操作設定に合わせる（割当を外しているときは、その部分を出さない）
   function tpKeyNotes() {
-    const both = function (act) {
-      const k = keyForAction(act);
-      let p = (PAD_MAP[act] && padDisp(PAD_MAP[act]) !== "（なし）") ? padDisp(PAD_MAP[act]) : "";
-      // 説明文では、操作設定の短い表記（L押・R押）を読み下す
-      p = p.replace(/L押/g, "左スティック押し込み").replace(/R押/g, "右スティック押し込み");
-      return [k ? k + " キー" : "", p ? "Joy-Con " + p : ""].filter(Boolean).join("／");
-    };
+    const both = keyPadWords;
     const g = $("tp-key-guide"), n = $("tp-key-next");
     const gs = both("guide"), ns = both("next"), rk = keyForAction("reset");
     if (g) g.textContent = gs ? "・" + gs + "でも切替" : "";
@@ -2921,8 +2923,9 @@
     if (lg) lg.textContent = gs ? "（" + gs + "でも切替）" : "";
     if (ln) ln.textContent = [rk ? rk + "＝最初から" : "", ns ? ns + "＝このラウンドを飛ばす" : ""].filter(Boolean).join("／") + ((rk || ns) ? "。" : "");
     // DAS練習のパネル（リセット＝同じ問題をやり直す／次へ＝別の問題）
-    const dn = $("das-key-next");
-    if (dn) dn.textContent = [rk ? rk + "＝同じ問題をやり直す" : "", ns ? ns + "＝別の問題にする" : ""].filter(Boolean).join("／") + ((rk || ns) ? "。" : "");
+    // （このモードは Joy-Con でも使うので、やり直しもキーとパッドの両方で書く。Joy-Con の R ボタンはホールド）
+    const dn = $("das-key-next"), rs = both("reset");
+    if (dn) dn.textContent = [rs ? rs + "＝同じ問題をやり直す" : "", ns ? ns + "＝別の問題にする" : ""].filter(Boolean).join("、") + ((rs || ns) ? "。" : "");
   }
   function tpSetSupply(v) {
     if (TP_SUPPLY.indexOf(v) < 0) return;
@@ -3756,7 +3759,7 @@
     }
     // DAS練習: ①②の置き場所。いま置くほうを黄色、次のほうを水色の枠で示し、番号を付ける。
     if (G.mode === "dasdrill" && G.das && G.das.t1 && G.das.t2) {
-      const D = G.das, first = (D.phase === 1);
+      const D = G.das, first = (D.phase === 1 || D.phase === "rest"); // rest＝①を出す前（方向が離れるのを待っている）
       const drawT = function (cells, label, cur) {
         bctx.save();
         bctx.strokeStyle = cur ? "rgba(255,255,80,0.95)" : "rgba(120,215,255,0.85)";
@@ -4727,16 +4730,20 @@
     if (tr.pattern === "switch") return "【切り返し】① は" + dasDirWord(-tr.dir) + "の壁 → 置いたらすぐ " + a + " を長押し → ② を" + w + "へ。";
     return "【移動なしから】① は動かさずに置く → 置いたらすぐ " + a + " を長押し → ② を" + w + "へ。";
   }
+  // ヒント欄の後半: ふだんは出題の説明。方向を押したまま次の問題になり、しばらく離れないときは「離すと出ます」
+  function dasBody() {
+    const D = G.das; if (!D || !D.trial) return "";
+    if (D.phase === "rest" && D.restNote) return "押している方向を離すと、次の ① が出ます。";
+    return dasGuide(D.trial);
+  }
   function dasHint() {
     const D = G.das; if (!D) return;
-    const body = D.trial ? dasGuide(D.trial) : "";
-    flashHint([D.fb ? D.fb.text : "", body].filter(Boolean).join(" ｜ "), !!(D.fb && D.fb.bad));
+    flashHint([D.fb ? D.fb.text : "", dasBody()].filter(Boolean).join(" ｜ "), !!(D.fb && D.fb.bad));
   }
   // ひとこと（ホールド・戻すを押したときなど）。直前の結果は消さずに、説明の前へ出す
   function dasSay(text) {
     const D = G.das; if (!D) return;
-    const body = D.trial ? dasGuide(D.trial) : "";
-    flashHint([text, body].filter(Boolean).join(" ｜ "), false);
+    flashHint([text, dasBody()].filter(Boolean).join(" ｜ "), false);
   }
   function dasStatus() {
     const D = G.das;
@@ -4791,10 +4798,65 @@
     const g2 = E.cloneGrid(G.grid);
     for (let i = 0; i < D.t1.length; i++) if (D.t1[i][0] >= 0) g2[D.t1[i][0]][D.t1[i][1]] = E.PIECES[tr.p1.piece].color;
     D.t2 = DASD.targetCells(g2, tr.p2.piece, tr.p2.px);
-    D.phase = 1; D.t0 = null; D.m = null;
-    G.active = E.spawnState(tr.p1.piece);
-    G.queue = [tr.p2.piece]; // ネクスト欄に②を見せる
-    clearHeld(true); // 前の問題で入れっぱなしの方向を、新しい①には持ち越さない（一度離すまで無視）
+    D.t0 = null; D.m = null;
+    // 方向を押したまま次の問題になったときは、その方向を離すまで ① を出さない。
+    // （押しっぱなしが新しい①に効いて勝手に動くのも、①が出ているのに方向が効かないのも避ける）
+    const c = dasHeldNow();
+    if (c.L || c.R || c.pad) {
+      D.carry = c; D.phase = "rest"; D.restAt = dasT(); D.restNote = false;
+      G.active = null;
+      G.queue = [tr.p1.piece, tr.p2.piece]; // ネクスト欄に ①②を見せる
+      dasHint(); render();
+      return;
+    }
+    dasBegin();
+  }
+  // キーボードの左右キーが実際に押されているか（最後に keydown／キーリピートを受けた時刻。離したら 0）。
+  // 「方向を離すまで次の①を出さない」ためだけの記録で、入力処理（held・DAS/ARR）には使わない。clearHeld では消えない。
+  const dasPhys = { L: 0, R: 0 };
+  // keyup を取りこぼしたとき（別のウィンドウで離した等）に待ち続けないための保険: 最後の keydown から 8 秒たったら離したものとみなす。
+  // キーリピートは「最後に押したキー」にしか来ない（ドロップを押すと方向キーのリピートは止まる）ので、短い時間では判断できない。
+  const DAS_PHYS_STALE = 8000;
+  function dasPhysNote(e, down) {
+    const a = actionForKey(e.key);
+    if (a === "left") dasPhys.L = down ? performance.now() : 0;
+    else if (a === "right") dasPhys.R = down ? performance.now() : 0;
+    else return false;
+    return true;
+  }
+  window.addEventListener("keydown", function (e) { dasPhysNote(e, true); });
+  window.addEventListener("keyup", function (e) { if (dasPhysNote(e, false)) dasRestCheck(); });
+  window.addEventListener("blur", function () { dasPhys.L = 0; dasPhys.R = 0; });
+  document.addEventListener("visibilitychange", function () { if (document.hidden) { dasPhys.L = 0; dasPhys.R = 0; } });
+  // いま実際に入っている左右（キーボードの左・右、パッドの向き）
+  function dasHeldNow() {
+    const t = performance.now();
+    return {
+      L: dasPhys.L > 0 && t - dasPhys.L < DAS_PHYS_STALE,
+      R: dasPhys.R > 0 && t - dasPhys.R < DAS_PHYS_STALE,
+      pad: pad.rawDir || 0
+    };
+  }
+  // 出題待ち（rest）: 問題が替わったとき入っていた方向が、すべて離された（パッドは向きが変わった）ら ① を出す
+  function dasRestCheck() {
+    const D = G.das;
+    if (!D || D.phase !== "rest" || !D.carry || G.mode !== "dasdrill" || appView !== "game") return;
+    const c = D.carry, h = dasHeldNow();
+    if (c.L && !h.L) c.L = false;
+    if (c.R && !h.R) c.R = false;
+    if (c.pad && h.pad !== c.pad) c.pad = 0;
+    if (!c.L && !c.R && !c.pad) dasBegin();
+  }
+  // ① を出して 1 問を始める
+  function dasBegin() {
+    const D = G.das; if (!D || !D.trial) return;
+    D.phase = 1; D.carry = null; D.restNote = false;
+    G.active = E.spawnState(D.trial.p1.piece);
+    G.queue = [D.trial.p2.piece]; // ネクスト欄に②を見せる
+    // 方向が入っていなければ、入力状態をまっさらにして始める。
+    // 出題待ちの間に新しく入れた方向があれば、それはそのまま効かせる（溜めは押した時刻から数える）。
+    const h = dasHeldNow();
+    if (!h.L && !h.R && !h.pad) clearHeld(true);
     dasHint();
     render();
   }
@@ -4809,10 +4871,11 @@
     D.fb = { text: "別の問題にしました。" };
     dasNewTrial(false);
   }
-  // ②が最初に横へ動いた時刻（tryMove から呼ぶ。記録のみ）
-  function dasNoteMove() {
+  // ②が最初に「壁の向きへ」動いた時刻（tryMove から呼ぶ。記録のみ）。
+  // 反対向きの移動（前の方向を離し遅れたとき）は「動き出し」に数えない。
+  function dasNoteMove(dx) {
     const D = G.das;
-    if (D && D.phase === 2 && D.m && D.m.firstMove == null) D.m.firstMove = dasT();
+    if (D && D.phase === 2 && D.m && D.m.firstMove == null && D.trial && (dx > 0) === (D.trial.dir > 0)) D.m.firstMove = dasT();
   }
   // 毎フレーム（inputStep の先頭）: 出現待ちが済んだら②を出す。あわせて、方向の入れ直しとフレーム間隔を見る
   function dasStep(now) {
@@ -4824,6 +4887,12 @@
       if (g > 0 && g < 250) D.ftyp = (D.ftyp == null || g < D.ftyp) ? g : (D.ftyp * 0.95 + g * 0.05);
     }
     D.fLast = now;
+    // 出題待ち: 入れっぱなしの方向が離れたら ① を出す。しばらく離れないときだけ、ひとこと案内する
+    if (D.phase === "rest") {
+      dasRestCheck();
+      if (D.phase === "rest" && !D.restNote && now - D.restAt >= 400) { D.restNote = true; dasHint(); }
+      return;
+    }
     if (!D.m || (D.phase !== "wait" && D.phase !== 2)) return;
     const m = D.m, tr = D.trial;
     if (!m.done) {
@@ -4831,10 +4900,17 @@
       const cur = dasSrcFor(tr.dir);
       // ①を置いたあと、最初に②の方向を入れた時刻（表示用）
       if (cur && m.pressAt == null && cur.start >= m.tLock) m.pressAt = cur.start;
-      // ②が出たあとに、②の方向を入れ直した（溜めがやり直しになった）回数
-      if (D.phase === 2 && cur && cur.start !== m.seenStart) {
-        if (cur.start > m.tSpawn) m.repress++;
-        m.seenStart = cur.start;
+      // ②が出たあとに、②の方向の溜めがやり直しになった回数。
+      // 方向が入ったまま押し始めだけ変わったとき（resume）は、キーボードで反対側のキーを離したとき（押し直しではない）。
+      if (D.phase === 2) {
+        if (!cur) m.gone = true; // 壁の方向の入力が、いったん無くなった
+        else {
+          if (cur.start !== m.seenStart) {
+            if (cur.start > m.tSpawn) { m.repress++; if (!m.gone) m.resume++; }
+            m.seenStart = cur.start;
+          }
+          m.gone = false;
+        }
       }
       // ②が壁に着いたら計測おわり（そのあとの考える時間は、処理落ちの検出に含めない）
       if (D.phase === 2 && G.active && G.active.px === tr.p2.px) m.done = true;
@@ -4852,6 +4928,7 @@
     const src = want || (any.length ? any[0] : null);
     m.srcDir = src ? src.dir : 0; m.srcStart = src ? src.start : null;
     m.seenStart = want ? want.start : null;
+    m.gone = !want;
     render();
   }
   function handleDasLock() {
@@ -4872,7 +4949,7 @@
       G.pieces++; G.active = null; G.queue = [];
       D.phase = "wait";
       D.m = { tLock: now, spawnAt: now + DAS_ARE, lastStep: now, maxGap: 0, pressAt: null, tSpawn: null,
-        srcDir: 0, srcStart: null, seenStart: null, firstMove: null, repress: 0, done: false, tEnd: null };
+        srcDir: 0, srcStart: null, seenStart: null, firstMove: null, repress: 0, resume: 0, gone: true, done: false, tEnd: null };
       render();
       return;
     }
@@ -4891,7 +4968,7 @@
       tLock: m.tLock || 0, tSpawn: m.tSpawn || 0, wallDir: tr.dir,
       srcDir: m.srcDir || 0, srcStart: (m.srcStart == null ? null : m.srcStart),
       pressAt: (m.pressAt == null ? null : m.pressAt), firstMove: (m.firstMove == null ? null : m.firstMove),
-      repress: m.repress || 0, maxGap: m.maxGap || 0,
+      repress: m.repress || 0, resume: m.resume || 0, maxGap: m.maxGap || 0,
       das: settings.das, arr: settings.arr,
       areMs: (m.tSpawn != null && m.tLock != null) ? (m.tSpawn - m.tLock) : DAS_ARE,
       frameMs: D.ftyp || 0
@@ -4942,7 +5019,8 @@
         fb: D && D.fb, last: D && D.last ? JSON.parse(JSON.stringify(D.last)) : null, sess: D && D.sess ? JSON.parse(JSON.stringify(D.sess)) : null,
         active: G.active ? { piece: G.active.piece, px: G.active.px, py: G.active.py, rot: G.active.rot } : null,
         queue: G.queue.slice(0, 5), held: held.move ? { dir: held.move.dir, start: held.move.start, fired: held.move.fired } : null,
-        pad: { dir: pad.moveDir, start: pad.moveStart, block: pad.blockDir }
+        pad: { dir: pad.moveDir, start: pad.moveStart, block: pad.blockDir, raw: pad.rawDir },
+        carry: D && D.carry ? JSON.parse(JSON.stringify(D.carry)) : null, restNote: !!(D && D.restNote), heldNow: dasHeldNow()
       };
     },
     step: function (now) { inputStep(now); return G.active ? G.active.px : null; }, // 入力処理を 1 フレームぶん進める（時刻指定）

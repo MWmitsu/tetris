@@ -51,8 +51,9 @@ window.TT_DASDRILL = (function () {
        wallDir         … ②の壁の向き（-1 / 1）
        srcDir, srcStart… ②が出た時点で入っていた方向と、その押し始めの時刻（入っていなければ 0 / null）
        pressAt         … ①を置いたあと、最初に②の方向を入れた時刻（表示用。無ければ null）
-       firstMove       … ②が最初に横へ動いた時刻（動かなければ null）
-       repress         … ②が出てから壁に着くまでに、方向を入れ直した回数
+       firstMove       … ②が最初に壁の向きへ動いた時刻（動かなければ null）
+       repress         … ②が出てから壁に着くまでに、溜めがやり直しになった回数
+       resume          … そのうち、方向は入ったままだった回数（キーボードで反対側のキーを離した。表示用・省略可）
        maxGap          … 試行中の最大フレーム間隔（処理落ちの検出）
        simul           … 方向と設置が同じフレームだった（パッドのみ・集計外）
        das, arr, areMs … 設定値と、このモードの出現待ち
@@ -93,7 +94,9 @@ window.TT_DASDRILL = (function () {
   // 結果の文（r = judge の返り値、t = 同じ試行データ）
   function describe(r, t) {
     const move = (r.stiff == null) ? "" : (fr(r.stiff) <= 0 ? " → 出現と同時に動き出し" : " → 出現から " + frTxt(r.stiff) + " で動き出し");
-    const within = frTxt(Math.max(0, t.areMs - r.need));
+    // 「◎優」になる入力の遅さの上限（フレーム数）。切り捨てなので、このフレーム数までに入れれば必ず◎。
+    // 文に出す「置いて nF」は四捨五入だが、この案内と食い違わないよう、◎は上限まで・○は上限の次からの数字にする。
+    const withinF = Math.max(1, Math.floor(Math.max(0, t.areMs - r.need) / FRAME + 0.01));
     switch (r.grade) {
       case "pos1": return "✗ ①の位置が違います（回さずに黄色の枠へ）。同じ問題をもう一度。";
       case "pos2": return "✗ ②の位置が違います（回さずに壁まで寄せて置く）。同じ問題をもう一度。";
@@ -101,12 +104,16 @@ window.TT_DASDRILL = (function () {
       case "invalid": return "（集計外）画面の処理落ちで正しく測れませんでした。もう一度。";
       case "good":
         if (r.off != null && r.off <= 0) return "◎ 優：押しっぱなしで持ち越し" + move;
-        return "◎ 優：置いて " + frTxt(r.off) + " で入力" + move;
+        return "◎ 優：置いて " + Math.max(1, Math.min(fr(r.off), withinF)) + "F で入力" + move;
       case "ok":
-        return "○ 可：置いて " + frTxt(r.off) + " で入力" + move + "。" + within + " 以内に入れると最速";
+        return "○ 可：置いて " + Math.max(fr(r.off), withinF + 1) + "F で入力" + move + "。" + withinF + "F 以内に入れると ◎優";
       case "repress":
+        // 方向は入ったままなのに溜めだけやり直しになった＝キーボードで反対側のキーを離した（押し直してはいない）
+        if (t.resume > 0 && t.resume >= t.repress) return "△ 溜めやり直し：②が出たあとに反対側のキーを離しました" + move + "。先に離します";
         return "△ 押し直し：②が出たあとに入れ直したので、溜めがやり直し" + move;
       default: {
+        // ②が出た時点で、壁と反対の方向が入っていた（切り返しで前の方向を離し遅れた、左右を同時に押していた）
+        if (t.srcDir === -t.wallDir) return "△ 先行入力なし：②が出たとき反対の方向が入っていました" + move + "。先に離します";
         // late: ②が出てから方向を入れるまでの ms（負＝出る前に入れたが、出た時点では離していた）
         const late = (r.off != null) ? r.off - t.areMs : null;
         if (late != null && late >= 0) {
@@ -161,6 +168,21 @@ window.TT_DASDRILL = (function () {
     check("released", r.grade === "none" && /離しました/.test(r.text), r);
     r = j({ srcDir: 0, srcStart: null, pressAt: null, firstMove: 150 }); // 長押しなし（タッチなど）
     check("noHold", r.grade === "none" && /入っていませんでした/.test(r.text), r);
+    // 文のフレーム数: 「nF 以内に入れると ◎優」と「置いて nF」が食い違わない
+    r = j({ srcStart: 53, firstMove: 183.3 });     // 3F を少し過ぎた（四捨五入では 3F）→ 可・「置いて 4F」
+    check("ok53ms", r.grade === "ok" && /置いて 4F/.test(r.text) && /3F 以内に入れると ◎優/.test(r.text), r);
+    r = j({ das: 60, arr: 10, srcStart: 66.7, firstMove: 126.7 }); // 溜め 60ms・4F 後 → 可・「3F 以内」
+    check("das60ok4F", r.grade === "ok" && /置いて 4F/.test(r.text) && /3F 以内/.test(r.text), r);
+    r = j({ das: 60, arr: 10, srcStart: 58.5, firstMove: 118.5 }); // 溜め 60ms・58.5ms（◎の上限ぎりぎり）→ 優・「置いて 3F」
+    check("das60good", r.grade === "good" && /置いて 3F/.test(r.text), r);
+    r = j({ srcStart: 5, firstMove: 135 });        // 置いた直後（1F 未満）→ 「置いて 1F」
+    check("good1F", r.grade === "good" && /置いて 1F/.test(r.text), r);
+    r = j({ srcDir: 1, srcStart: -300, pressAt: 150, firstMove: 283 }); // 反対の方向が入ったまま②が出た
+    check("opposite", r.grade === "none" && /反対の方向/.test(r.text), r);
+    r = j({ srcStart: 20, repress: 1, resume: 1, firstMove: 290 }); // 反対側のキーを②の出現後に離した
+    check("resume", r.grade === "repress" && /反対側のキーを離しました/.test(r.text), r);
+    r = j({ srcStart: 20, repress: 2, resume: 1, firstMove: 290 }); // 押し直しもあった → 押し直しの文
+    check("repressText", r.grade === "repress" && /押し直し/.test(r.text), r);
     // 出題: 4パターン×左右×7ミノで、①②の px が盤面内・パターンどおり
     let seq = 0;
     const rnd = function () { seq = (seq * 9301 + 49297) % 233280; return seq / 233280; };
