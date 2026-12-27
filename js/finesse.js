@@ -5116,9 +5116,39 @@
   }
  }
 };
+  // ---- v81 データ修正（上の収録データを読み込み時に直す） ----
+  // 実エンジンで全配置を総当たり検算した結果、162件中8件が別の配置と同じ着地になり、8配置が欠落していた。
+  //  (1) Jミノ「右」向き・左端列0/1: 入力が左右逆（→長押し）で、右端(列8)と同じ着地になっていた。
+  //  (2) Lミノ: Jの左右反転から機械生成した際に列が1つずれ、34件中6件が重複・6配置が欠落していた。
+  //      J/L/T は各向きの占有幅と出現位置が同じなので最少入力は共通。T の表（重複0・全件最少と検算済み）
+  //      の入力を L に写す。shape は L の向き別の形（既存データの形はそのまま正しい）を使う。
+  (function () {
+    var P = window.TT_FINESSE.pieces;
+    function setInputs(piece, orient, col, inputs, jp) {
+      var pls = (P[piece] && P[piece].placements) || [];
+      for (var i = 0; i < pls.length; i++) {
+        if (pls[i].orient === orient && pls[i].leftmost_col === col) { pls[i].inputs = inputs; pls[i].inputs_jp = jp; return; }
+      }
+    }
+    setInputs("J", "右", 0, ["ROT_CW", "DAS_L"], "右回転、←長押し");
+    setInputs("J", "右", 1, ["DAS_L", "ROT_CW"], "←長押し、右回転");
+    if (P.L && P.T && P.L.placements && P.T.placements) {
+      var shapeByOrient = {};
+      P.L.placements.forEach(function (pl) { if (!shapeByOrient[pl.orient]) shapeByOrient[pl.orient] = pl.shape; });
+      P.L.placements = P.T.placements.map(function (pl) {
+        return {
+          orient: pl.orient, leftmost_col: pl.leftmost_col, bbox: pl.bbox.slice(),
+          inputs_jp: pl.inputs_jp, inputs: pl.inputs.slice(),
+          shape: shapeByOrient[pl.orient] || pl.shape,
+        };
+      });
+      P.L.notes = [{ comment: "Lミノの入力表はTミノと共通（J/L/Tは各向きの占有幅・出現位置が同じため最少入力が一致）。v81で差し替え。" }];
+      P.L.derived_from = "T(入力表を共用)";
+    }
+  })();
   // メタ情報（実装判定は pieces のキー＝収録済み全ミノから自動）
   window.TT_FINESSE.meta = {
-    version: "v38",
+    version: "v81",
     note: "←/→の押下1回=1アクション（DAS長押しも1回）。回転1回=1アクション。ハードドロップは数えない。inputs_jpがサイト原文(権威)。",
   };
 })();
