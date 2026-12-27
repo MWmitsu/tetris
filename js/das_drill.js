@@ -53,7 +53,8 @@ window.TT_DASDRILL = (function () {
        pressAt         … ①を置いたあと、最初に②の方向を入れた時刻（表示用。無ければ null）
        firstMove       … ②が最初に壁の向きへ動いた時刻（動かなければ null）
        repress         … ②が出てから壁に着くまでに、溜めがやり直しになった回数
-       resume          … そのうち、方向は入ったままだった回数（キーボードで反対側のキーを離した。表示用・省略可）
+       resume          … そのうち、反対の方向を離したことによる回数（押し直しではない。表示用・省略可）
+       preResume       … ②が出た時点の溜めが「①を置いたあと、反対の方向を離した時点」から始まっていた（表示用・省略可）
        maxGap          … 試行中の最大フレーム間隔（処理落ちの検出）
        simul           … 方向と設置が同じフレームだった（パッドのみ・集計外）
        das, arr, areMs … 設定値と、このモードの出現待ち
@@ -104,15 +105,18 @@ window.TT_DASDRILL = (function () {
       case "invalid": return "（集計外）画面の処理落ちで正しく測れませんでした。もう一度。";
       case "good":
         if (r.off != null && r.off <= 0) return "◎ 優：押しっぱなしで持ち越し" + move;
+        // 壁の方向は先に入れてあり、溜めが始まったのは反対の方向を離した時点（数字は「離した」時刻）
+        if (t.preResume) return "◎ 優：反対の方向を離したのは置いて " + Math.max(1, Math.min(fr(r.off), withinF)) + "F" + move;
         return "◎ 優：置いて " + Math.max(1, Math.min(fr(r.off), withinF)) + "F で入力" + move;
       case "ok":
+        if (t.preResume) return "○ 可：反対の方向を離したのは置いて " + Math.max(fr(r.off), withinF + 1) + "F" + move + "。" + withinF + "F 以内に離すと ◎優";
         return "○ 可：置いて " + Math.max(fr(r.off), withinF + 1) + "F で入力" + move + "。" + withinF + "F 以内に入れると ◎優";
       case "repress":
-        // 方向は入ったままなのに溜めだけやり直しになった＝キーボードで反対側のキーを離した（押し直してはいない）
-        if (t.resume > 0 && t.resume >= t.repress) return "△ 溜めやり直し：②が出たあとに反対側のキーを離しました" + move + "。先に離します";
+        // 押し直してはいないのに溜めだけやり直しになった＝反対の方向を離した（キーボードは反対側のキー、パッドは左右同時押しの片方）
+        if (t.resume > 0 && t.resume >= t.repress) return "△ 溜めやり直し：②が出たあとに反対の方向を離しました" + move + "。先に離します";
         return "△ 押し直し：②が出たあとに入れ直したので、溜めがやり直し" + move;
       default: {
-        // ②が出た時点で、壁と反対の方向が入っていた（切り返しで前の方向を離し遅れた、左右を同時に押していた）
+        // ②が出た時点で、壁と反対の方向が入っていた（切り返しで前の方向を離し遅れた、左右を同時に入れていた）
         if (t.srcDir === -t.wallDir) return "△ 先行入力なし：②が出たとき反対の方向が入っていました" + move + "。先に離します";
         // late: ②が出てから方向を入れるまでの ms（負＝出る前に入れたが、出た時点では離していた）
         const late = (r.off != null) ? r.off - t.areMs : null;
@@ -179,8 +183,15 @@ window.TT_DASDRILL = (function () {
     check("good1F", r.grade === "good" && /置いて 1F/.test(r.text), r);
     r = j({ srcDir: 1, srcStart: -300, pressAt: 150, firstMove: 283 }); // 反対の方向が入ったまま②が出た
     check("opposite", r.grade === "none" && /反対の方向/.test(r.text), r);
-    r = j({ srcStart: 20, repress: 1, resume: 1, firstMove: 290 }); // 反対側のキーを②の出現後に離した
-    check("resume", r.grade === "repress" && /反対側のキーを離しました/.test(r.text), r);
+    r = j({ srcStart: 20, repress: 1, resume: 1, firstMove: 290 }); // 反対の方向を②の出現後に離した
+    check("resume", r.grade === "repress" && /反対の方向を離しました/.test(r.text), r);
+    // 壁の方向は 1F で入れたが、反対の方向を離したのが 4F（溜めはそこから）→ 可・「離した」時刻で書く
+    r = j({ srcStart: 66.7, pressAt: 16.7, preResume: true, firstMove: 200 });
+    check("preResumeOk", r.grade === "ok" && /反対の方向を離したのは置いて 4F/.test(r.text) && /3F 以内に離すと ◎優/.test(r.text) && !/で入力/.test(r.text), r);
+    r = j({ srcStart: 33.3, pressAt: 16.7, preResume: true, firstMove: 166.7 }); // 2F で離した → 優
+    check("preResumeGood", r.grade === "good" && /反対の方向を離したのは置いて 2F/.test(r.text) && !/以内/.test(r.text), r);
+    r = j({ srcStart: -300, preResume: true });    // 押しっぱなし（置く前から）のときは、印があっても「押しっぱなし」
+    check("preResumeHeld", r.grade === "good" && /押しっぱなし/.test(r.text), r);
     r = j({ srcStart: 20, repress: 2, resume: 1, firstMove: 290 }); // 押し直しもあった → 押し直しの文
     check("repressText", r.grade === "repress" && /押し直し/.test(r.text), r);
     // 出題: 4パターン×左右×7ミノで、①②の px が盤面内・パターンどおり

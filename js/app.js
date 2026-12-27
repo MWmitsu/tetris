@@ -3929,7 +3929,8 @@
   // 反対の横キーへ切替え時、即時移動せずDASからやり直して連続移動を継続させる
   function resumeMove(dir) {
     const prev = held.move;
-    held.move = { dir: dir, start: performance.now(), last: performance.now(), fired: false, log: null };
+    // resumed: 「反対のキーを離して溜めがやり直しになった」印（記録のみ。DAS練習の結果の文で使う）
+    held.move = { dir: dir, start: performance.now(), last: performance.now(), fired: false, log: null, resumed: true };
     if (finLogOn()) {
       // 記録だけの処理（移動・DAS の動きは上の1行のまま）。
       // いま動かしている向きと同じなら（古いキーを離しただけ）、同じ押下の続きとして記録を引き継ぐ。
@@ -4076,6 +4077,8 @@
     enabled: true, connected: false, id: "",
     moveDir: 0, moveStart: 0, moveLast: 0, moveFired: false, softLast: 0,
     rawDir: 0,   // いま実際に入っている左右（-1/0/1。メニュー・エディタ中も更新）
+    rawBoth: false,     // 左右が両方入っている（rawDir は 0 になる。記録のみ）
+    moveResumed: false, // いまの横入力が「左右両方 → 片方を離した」ことで始まった（記録のみ。DAS練習の結果の文で使う）
     blockDir: 0, // 持ち越しとして無視している方向（0=なし）
     prev: {}, // エッジ検出用（前フレームの押下状態）
   };
@@ -4110,10 +4113,12 @@
     pad.connected = !!gp;
     if (gp) pad.id = gp.id;
     if (was !== pad.connected) updateGamepadStatus();
-    if (!gp) { pad.moveDir = 0; pad.rawDir = 0; return; }
+    if (!gp) { pad.moveDir = 0; pad.rawDir = 0; pad.rawBoth = false; return; }
     // いま入っている左右（メニュー・エディタ中も読んでおく。clearHeld(true) が「持ち越している方向」を知るため）
     const lf = padOn(gp, PAD_MAP.left), rt = padOn(gp, PAD_MAP.right);
+    const wasBoth = pad.rawBoth; // 直前の読み取りで左右が両方入っていたか（記録のみ）
     pad.rawDir = (lf && !rt) ? -1 : ((rt && !lf) ? 1 : 0);
+    pad.rawBoth = lf && rt;
 
     // パッドのボタン割り当て取得中：新たに押されたボタンを採用
     if (capturePadAction) {
@@ -4160,6 +4165,7 @@
         const moved = tryMove(dir, 0);
         if (moved) sfx("move");
         pad.moveStart = now; pad.moveLast = now; pad.moveFired = false;
+        pad.moveResumed = !!wasBoth; // 記録のみ
         if (fin) pad.moveLog = finLogMove(dir, moved, "pad"); // 記録のみ（最適化モードの入力ログ）
       }
     } else if (dir !== 0) {
@@ -4710,8 +4716,10 @@
   // いま入っている横方向と、その押し始めの時刻（キーボードとパッドの既存の入力状態を読むだけ）
   function dasSrc() {
     const c = [];
-    if (held.move) c.push({ dir: held.move.dir, start: held.move.start });
-    if (pad.moveDir) c.push({ dir: pad.moveDir, start: pad.moveStart });
+    // resumed: この溜めが「反対の方向を離した」ことで始まった（押し直しではない）
+    if (held.move) c.push({ dir: held.move.dir, start: held.move.start, resumed: !!held.move.resumed });
+    // パッドを「使わない」にしたあとは、最後に読んだ状態が残るので見ない
+    if (pad.enabled && pad.moveDir) c.push({ dir: pad.moveDir, start: pad.moveStart, resumed: !!pad.moveResumed });
     return c;
   }
   // dir の向きで入っている入力のうち、押し始めがいちばん早いもの（無ければ null）
@@ -4834,7 +4842,7 @@
     return {
       L: dasPhys.L > 0 && t - dasPhys.L < DAS_PHYS_STALE,
       R: dasPhys.R > 0 && t - dasPhys.R < DAS_PHYS_STALE,
-      pad: pad.rawDir || 0
+      pad: pad.enabled ? (pad.rawDir || 0) : 0 // パッドを「使わない」にしたあとは、最後に読んだ向きが残るので見ない
     };
   }
   // 出題待ち（rest）: 問題が替わったとき入っていた方向が、すべて離された（パッドは向きが変わった）ら ① を出す
@@ -4901,16 +4909,11 @@
       // ①を置いたあと、最初に②の方向を入れた時刻（表示用）
       if (cur && m.pressAt == null && cur.start >= m.tLock) m.pressAt = cur.start;
       // ②が出たあとに、②の方向の溜めがやり直しになった回数。
-      // 方向が入ったまま押し始めだけ変わったとき（resume）は、キーボードで反対側のキーを離したとき（押し直しではない）。
-      if (D.phase === 2) {
-        if (!cur) m.gone = true; // 壁の方向の入力が、いったん無くなった
-        else {
-          if (cur.start !== m.seenStart) {
-            if (cur.start > m.tSpawn) { m.repress++; if (!m.gone) m.resume++; }
-            m.seenStart = cur.start;
-          }
-          m.gone = false;
-        }
+      // そのうち resume は、押し直しではなく「反対の方向を離した」ことによるもの
+      // （キーボード: 反対側のキーを離した。パッド: 左右同時押しの片方を離した）。
+      if (D.phase === 2 && cur && cur.start !== m.seenStart) {
+        if (cur.start > m.tSpawn) { m.repress++; if (cur.resumed) m.resume++; }
+        m.seenStart = cur.start;
       }
       // ②が壁に着いたら計測おわり（そのあとの考える時間は、処理落ちの検出に含めない）
       if (D.phase === 2 && G.active && G.active.px === tr.p2.px) m.done = true;
@@ -4928,7 +4931,10 @@
     const src = want || (any.length ? any[0] : null);
     m.srcDir = src ? src.dir : 0; m.srcStart = src ? src.start : null;
     m.seenStart = want ? want.start : null;
-    m.gone = !want;
+    // この溜めが「①を置いたあと、反対の方向を離した時点」から始まっていたか（結果の文で「離した」時刻として書く）
+    m.preResume = !!(want && want.resumed && want.start > m.tLock);
+    // パッドで左右を両方入れたまま②が出た（入力なしの扱い）→ 文は「反対の方向が入っていました」にする
+    if (!src && pad.enabled && pad.rawBoth) m.srcDir = -tr.dir;
     render();
   }
   function handleDasLock() {
@@ -4949,7 +4955,7 @@
       G.pieces++; G.active = null; G.queue = [];
       D.phase = "wait";
       D.m = { tLock: now, spawnAt: now + DAS_ARE, lastStep: now, maxGap: 0, pressAt: null, tSpawn: null,
-        srcDir: 0, srcStart: null, seenStart: null, firstMove: null, repress: 0, resume: 0, gone: true, done: false, tEnd: null };
+        srcDir: 0, srcStart: null, seenStart: null, firstMove: null, repress: 0, resume: 0, preResume: false, done: false, tEnd: null };
       render();
       return;
     }
@@ -4968,7 +4974,7 @@
       tLock: m.tLock || 0, tSpawn: m.tSpawn || 0, wallDir: tr.dir,
       srcDir: m.srcDir || 0, srcStart: (m.srcStart == null ? null : m.srcStart),
       pressAt: (m.pressAt == null ? null : m.pressAt), firstMove: (m.firstMove == null ? null : m.firstMove),
-      repress: m.repress || 0, resume: m.resume || 0, maxGap: m.maxGap || 0,
+      repress: m.repress || 0, resume: m.resume || 0, preResume: !!m.preResume, maxGap: m.maxGap || 0,
       das: settings.das, arr: settings.arr,
       areMs: (m.tSpawn != null && m.tLock != null) ? (m.tSpawn - m.tLock) : DAS_ARE,
       frameMs: D.ftyp || 0
@@ -5019,7 +5025,7 @@
         fb: D && D.fb, last: D && D.last ? JSON.parse(JSON.stringify(D.last)) : null, sess: D && D.sess ? JSON.parse(JSON.stringify(D.sess)) : null,
         active: G.active ? { piece: G.active.piece, px: G.active.px, py: G.active.py, rot: G.active.rot } : null,
         queue: G.queue.slice(0, 5), held: held.move ? { dir: held.move.dir, start: held.move.start, fired: held.move.fired } : null,
-        pad: { dir: pad.moveDir, start: pad.moveStart, block: pad.blockDir, raw: pad.rawDir },
+        pad: { dir: pad.moveDir, start: pad.moveStart, block: pad.blockDir, raw: pad.rawDir, both: pad.rawBoth, resumed: pad.moveResumed },
         carry: D && D.carry ? JSON.parse(JSON.stringify(D.carry)) : null, restNote: !!(D && D.restNote), heldNow: dasHeldNow()
       };
     },

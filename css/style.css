@@ -200,8 +200,9 @@ html { overflow-y: scroll; }
   color: var(--accent); text-align: center; text-shadow: 0 0 8px var(--glow);
 }
 /* DAS練習: 盤面下の集計行（◎優／○可／△）は、数字の桁が増えても盤面の幅に収める（広がると左右のパネルが横にずれる）。
+   width: 0 ＋ min-width: 100% は、文字の幅で中央の列が広がらないようにする指定（字体の字幅によらない）。
    スマホ幅の指定（下の @media の中）より前に置くこと。 */
-.das-mode .ta-time { font-size: 14px; letter-spacing: 0; }
+.das-mode .ta-time { font-size: 14px; letter-spacing: 0; width: 0; min-width: 100%; }
 /* テンプレ練習: 一覧選択UI */
 .tp-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; max-height: 320px; overflow-y: auto; padding-right: 4px; }
 .tp-cat { grid-column: 1 / -1; font-size: 11px; font-weight: 800; color: var(--accent2); letter-spacing: .04em; padding: 4px 2px 2px; border-bottom: 1px solid var(--line); margin-top: 2px; position: sticky; top: 0; background: var(--panel); z-index: 1; }
