@@ -10,14 +10,14 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-180.png" />
-  <link rel="stylesheet" href="css/style.css?v=83" />
+  <link rel="stylesheet" href="css/style.css?v=84" />
 </head>
 <body>
   <!-- ============ メニュー画面（最初に表示・モード選択） ============ -->
   <div id="view-menu" class="view-menu">
     <header class="menu-head">
       <h1>テトリス練習ツール</h1>
-      <span id="app-version" class="ver">v83</span>
+      <span id="app-version" class="ver">v84</span>
     </header>
     <p class="menu-sub">練習したいモードを選んでスタート<br><small style="color:var(--muted)">Joy-Con / キーボードでも操作できます（十字・スティック＝移動 ／ A・Enter＝決定 ／ ＋長押し＝メニューへ戻る）</small></p>
 
@@ -28,6 +28,7 @@
       <button class="menu-btn" data-mode="template"><span class="mb-title">テンプレ練習</span><span class="mb-desc">定跡・完成形を組む</span></button>
       <button class="menu-btn" data-mode="finesse"><span class="mb-title">最適化</span><span class="mb-desc">最少操作で置く</span></button>
       <button class="menu-btn" data-mode="finesse20"><span class="mb-title">最適化 20秒</span><span class="mb-desc">20秒チャレンジ</span></button>
+      <button class="menu-btn" data-mode="lst"><span class="mb-title">LST積み∞</span><span class="mb-desc">T-Spin ダブルを繰り返す</span></button>
     </div>
 
     <details class="menu-settings">
@@ -153,6 +154,30 @@
           </div>
         </div>
 
+        <!-- LST積み∞のときだけ表示（showGameで切替） -->
+        <div id="lst-panel" style="display:none">
+          <div class="panel">
+            <div class="panel-title">LST積み∞</div>
+            <label class="fin-row tp-row"><span>レベル</span>
+              <select id="lst-level" class="tp-jump" aria-label="レベル">
+                <option value="1">1：T だけ入れる</option>
+                <option value="2">2：壁 → 屋根 → T</option>
+                <option value="3">3：ランダム順＋ホールド</option>
+              </select>
+            </label>
+            <label class="fin-row tp-row"><span>向き</span>
+              <select id="lst-side" class="tp-jump" aria-label="積む側">
+                <option value="L">左端で積む</option>
+                <option value="R">右端で積む</option>
+              </select>
+            </label>
+            <label class="toggle"><input type="checkbox" id="lst-guide" checked> 🎯 置く場所を表示<span id="lst-key-guide">（G キー／Joy-Con 右スティック押し込みでも切替）</span></label>
+            <div id="lst-stats" class="note tp-status">まだ記録がありません。</div>
+            <button id="btn-lst-reset" class="ctrl-btn small">記録を消す</button>
+            <p class="note"><b>壁 → 屋根 → T</b> の 3 個で 1 ラウンド。T は縦にして穴へ落とし、<b>底で回して</b>そのまま確定すると T-Spin ダブルになり、次の形が残ります。置く場所が違うと<b>固定されず</b>同じミノが出直します（連続数だけ 0 に戻る）。反対側の 5 列は自動で埋まり、井戸が 4 段たまると <b>I</b> が出ます（井戸に入れてテトリス）。<span id="lst-key-next">R＝最初から／N キー／Joy-Con ZR＝このラウンドを飛ばす。</span></p>
+          </div>
+        </div>
+
         <!-- テンプレ練習モードのときだけ表示（showGameで切替） -->
         <div id="tp-panel" style="display:none">
           <div class="panel">
@@ -261,19 +286,20 @@
   </div>
 
   <!-- ビルド不要・classic script（file:// でも動く） -->
-  <script src="js/engine.js?v=83"></script>
-  <script src="js/templates.js?v=83"></script>
-  <script src="js/catalog.js?v=83"></script>
-  <script src="js/catalog_data.js?v=83"></script>
-  <script src="js/fumen.js?v=83"></script>
-  <script src="js/honeycup.js?v=83"></script>
-  <script src="js/honeycup_patterns.js?v=83"></script>
-  <script src="js/templates_practice.js?v=83"></script>
-  <script src="js/templates_midgame.js?v=83"></script>
-  <script src="js/templates_lst.js?v=83"></script>
-  <script src="js/finesse.js?v=83"></script>
-  <script src="js/tp_solver.js?v=83"></script>
-  <script src="js/app.js?v=83"></script>
+  <script src="js/engine.js?v=84"></script>
+  <script src="js/templates.js?v=84"></script>
+  <script src="js/catalog.js?v=84"></script>
+  <script src="js/catalog_data.js?v=84"></script>
+  <script src="js/fumen.js?v=84"></script>
+  <script src="js/honeycup.js?v=84"></script>
+  <script src="js/honeycup_patterns.js?v=84"></script>
+  <script src="js/templates_practice.js?v=84"></script>
+  <script src="js/templates_midgame.js?v=84"></script>
+  <script src="js/templates_lst.js?v=84"></script>
+  <script src="js/finesse.js?v=84"></script>
+  <script src="js/tp_solver.js?v=84"></script>
+  <script src="js/lst_loop.js?v=84"></script>
+  <script src="js/app.js?v=84"></script>
 
   <!-- PWA: Service Worker 登録（http(s) のときだけ。file:// 直開きでは何もしない）
        方針: バージョンを上げたら手動リロード不要で自動更新する。

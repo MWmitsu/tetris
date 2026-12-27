@@ -337,13 +337,14 @@ html { overflow-y: scroll; }
      それより長い文は欄の中でスクロールする（どの端末でもボタンの位置は動かない）。
      前後の ::before / ::after が余白を半分ずつ受け持つので、短い文は上下中央、長い文は先頭から表示される。
      テンプレ練習も同じ仕組み（ミスの知らせが出た直後に「戻す」を押すとき、ボタンがずれないように）。 */
-  .fin-mode .hint, .tp-mode .hint {
+  .fin-mode .hint, .tp-mode .hint, .lst-mode .hint {
     flex-direction: column; justify-content: flex-start; align-items: stretch;
     height: calc(1.45em * 5 + 14px); min-height: 0; overflow-y: auto;
   }
   .fin-mode .hint::before, .fin-mode .hint::after,
-  .tp-mode .hint::before, .tp-mode .hint::after { content: ""; flex: 1 0 0px; }
-  .tp-mode .hint { height: calc(1.45em * 4 + 14px); }
+  .tp-mode .hint::before, .tp-mode .hint::after,
+  .lst-mode .hint::before, .lst-mode .hint::after { content: ""; flex: 1 0 0px; }
+  .tp-mode .hint, .lst-mode .hint { height: calc(1.45em * 4 + 14px); }
   .touchpad {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
