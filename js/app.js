@@ -2021,7 +2021,8 @@
         if (!Array.isArray(r)) return;
         const n = Math.floor(Number(r[0])), ok = Math.floor(Number(r[1]));
         if (!isFinite(n) || !isFinite(ok) || n <= 0) return; // 壊れた行は捨てる
-        out[id] = [n, Math.min(n, Math.max(0, ok)), Math.max(0, Number(r[2]) || 0), Math.floor(Number(r[3])) || 0];
+        const ms = Number(r[2]), day = Math.floor(Number(r[3]));
+        out[id] = [n, Math.min(n, Math.max(0, ok)), (isFinite(ms) && ms > 0) ? ms : 0, (isFinite(day) && day > 0) ? day : 0];
       });
     } catch (e) {}
     return out;
@@ -2223,8 +2224,47 @@
     const cw = finCount(O, "ROT_CW"), ccw = finCount(O, "ROT_CCW");
     return (cw ? "右回転 " + cw + " 回" : "") + (cw && ccw ? "＋" : "") + (ccw ? "左回転 " + ccw + " 回" : "");
   }
+  // タッチのボタン（1回押す＝1マス。長押しの連続移動は無い）と回転だけで、最適手数以内に置ける手順を探す。
+  // 返り値: 手順（最短。トークンの配列）／無ければ null。配置ごとに1回だけ調べて覚えておく。
+  // 空の盤面で 向き×列 をたどるだけなので、調べる状態は数十個。
+  function finTapRoute(piece, pl) {
+    if (!pl || !E.PIECES[piece]) return null;
+    if (pl._tapRoute !== undefined) return pl._tapRoute;
+    const max = (pl.inputs || []).length, g = E.emptyGrid();
+    const tc = finesseTargetCells(piece, pl), want = tc ? E.cellKey(tc) : "";
+    const landed = function (s) { return E.cellKey(E.absCells(piece, s.rot, s.px, E.dropY(g, piece, s.rot, s.px, s.py))); };
+    const s0 = E.spawnState(piece);
+    let frontier = [{ rot: s0.rot, px: s0.px, py: s0.py, path: [] }], found = null;
+    const seen = {}; seen[s0.rot + "," + s0.px + "," + s0.py] = true;
+    if (want && landed(frontier[0]) === want) found = [];
+    for (let depth = 0; depth < max && !found && frontier.length; depth++) {
+      const next = [];
+      for (let i = 0; i < frontier.length && !found; i++) {
+        const s = frontier[i], st = { piece: piece, rot: s.rot, px: s.px, py: s.py };
+        const cand = [];
+        if (!E.collide(g, piece, s.rot, s.px - 1, s.py)) cand.push(["TAP_L", { rot: s.rot, px: s.px - 1, py: s.py }]);
+        if (!E.collide(g, piece, s.rot, s.px + 1, s.py)) cand.push(["TAP_R", { rot: s.rot, px: s.px + 1, py: s.py }]);
+        const cw = E.rotate(g, st, 1), ccw = E.rotate(g, st, -1), r2 = E.rotate180(g, st);
+        if (cw) cand.push(["ROT_CW", cw]);
+        if (ccw) cand.push(["ROT_CCW", ccw]);
+        if (r2) cand.push(["ROT_180", r2]);
+        for (let j = 0; j < cand.length; j++) {
+          const n = cand[j][1], k = n.rot + "," + n.px + "," + n.py;
+          if (seen[k]) continue;
+          seen[k] = true;
+          const node = { rot: n.rot, px: n.px, py: n.py, path: s.path.concat(cand[j][0]) };
+          if (want && landed(node) === want) { found = node.path; break; }
+          next.push(node);
+        }
+      }
+      frontier = next;
+    }
+    pl._tapRoute = found;
+    return found;
+  }
   // ミスの原因をひとこと。確実に言えるものだけ返す（当てずっぽうの助言はしない）。
-  function finTip(pl, U, O, placedCells, placedRight, touch) {
+  //   carry: 横を押したまま回転したあとに動いたマス数 { L, R }
+  function finTip(pl, U, O, placedCells, placedRight, touch, carry) {
     if (!placedRight) {
       const tc = G.targetCells || [];
       if (finShapeSig(placedCells) !== finShapeSig(tc)) {
@@ -2232,9 +2272,13 @@
       }
       const diff = cellsMinCol(placedCells) - cellsMinCol(tc), n = Math.abs(diff);
       let tip = "位置が " + n + " マス" + (diff < 0 ? "左" : "右") + "にずれています";
-      // 横を押したまま回転して、回転のあとも動いた
-      const hold = U.filter(finIsHold)[0];
-      if (hold) return (hold === "HOLD_L" ? "←" : "→") + "を押したまま回転 → 回転後も動きました（回転の前に離す）";
+      // 横を押したまま回転して、回転のあとも動いた。
+      // 行き過ぎた向きが同じで、行き過ぎた幅が「回転後に動いたマス数」以内のときだけ言う
+      // （押したままでも、足りなくて手前で止まった・別の理由で大きくずれた、のときは当てはまらない）。
+      const od = diff < 0 ? "L" : "R";
+      if (U.indexOf("HOLD_" + od) >= 0 && carry && n <= (carry[od] || 0)) {
+        return (od === "L" ? "←" : "→") + "を押したまま回転 → 回転後も動きました（回転の前に離す）";
+      }
       // 最適手と1か所だけ違うとき: 長押しが届かなかった／タップのつもりが長押しになった。
       // ずれの向きが助言と合うときだけ出す（不足＝壁の手前で止まった／押しすぎ＝行き過ぎた）。
       if (!G._finDirty && !G._finSoft && U.length === O.length) {
@@ -2266,8 +2310,13 @@
     if (uL && uR && !(oL && oR)) return (oL || oR) ? "左右に行き来しています：" + (oL ? "←" : "→") + "だけで届きます" : noMove;
     if (uMv > oMv) {
       if (oMv === 0) return noMove;
-      // タッチ操作には長押しの連続移動が無いので、長押しを勧める文は出さない
-      if (touch && (finCount(O, "DAS_L") || finCount(O, "DAS_R"))) return "タッチ操作では長押しの連続移動が使えないため、この配置は最少手数にできません";
+      // タッチ操作には長押しの連続移動が無いので、長押しを勧める文は出さない。
+      // タップと回転だけで最適手数以内に置ける手順があればそれを示し、無いと確かめられたときだけ「できない」と言う。
+      if (touch && (finCount(O, "DAS_L") || finCount(O, "DAS_R"))) {
+        const route = finTapRoute(G._finPiece, pl);
+        return route ? "横移動が多い：タッチでは " + finTokStr(route) + " で届きます"
+                     : "タッチ操作では最少手数にできない配置です（長押しが使えないため）";
+      }
       return "横移動が多い：" + finTokStr(O.filter(isMv)) + " で届きます";
     }
     return "";
@@ -2276,7 +2325,9 @@
   function finDiagnose(piece, pl, log, used, placedCells, placedRight) {
     const U = finLogTokens(piece, log), O = (pl && pl.inputs) || [];
     const touch = (log || []).some(function (e) { return e.src === "touch"; });
-    const tip = finTip(pl, U, O, placedCells, placedRight, touch);
+    const carry = { L: 0, R: 0 }; // 押したまま回転したあとに動いたマス数（向き別）
+    (log || []).forEach(function (e) { if (e.carry && (e.k === "L" || e.k === "R")) carry[e.k] += (e.moved || 0); });
+    const tip = finTip(pl, U, O, placedCells, placedRight, touch, carry);
     return "あなた: " + finTokStr(U, 6) + "（" + used + "）／最適: " + finTokStr(O) + "（" + O.length + "）" + (tip ? "。" + tip : "");
   }
 
@@ -3195,6 +3246,7 @@
   function flashHint(msg, isErr) {
     hintBox.textContent = msg;
     hintBox.className = "hint" + (isErr ? " err" : "");
+    hintBox.scrollTop = 0; // 欄の中でスクロールしていた場合も、新しい文は先頭から見せる（スマホ幅の最適化モード）
     if (hintTimer) clearTimeout(hintTimer);
   }
 
