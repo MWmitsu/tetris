@@ -55,6 +55,7 @@ window.TT_DASDRILL = (function () {
        repress         … ②が出てから壁に着くまでに、溜めがやり直しになった回数
        resume          … そのうち、反対の方向を離したことによる回数（押し直しではない。表示用・省略可）
        preResume       … ②が出た時点の溜めが「①を置いたあと、反対の方向を離した時点」から始まっていた（表示用・省略可）
+       oppAtSpawn      … ②が出た時点で、反対の方向も実際に入っていた（表示用・省略可。false のときだけ文が変わる）
        maxGap          … 試行中の最大フレーム間隔（処理落ちの検出）
        simul           … 方向と設置が同じフレームだった（パッドのみ・集計外）
        das, arr, areMs … 設定値と、このモードの出現待ち
@@ -113,7 +114,11 @@ window.TT_DASDRILL = (function () {
         return "○ 可：置いて " + Math.max(fr(r.off), withinF + 1) + "F で入力" + move + "。" + withinF + "F 以内に入れると ◎優";
       case "repress":
         // 押し直してはいないのに溜めだけやり直しになった＝反対の方向を離した（キーボードは反対側のキー、パッドは左右同時押しの片方）
-        if (t.resume > 0 && t.resume >= t.repress) return "△ 溜めやり直し：②が出たあとに反対の方向を離しました" + move + "。先に離します";
+        if (t.resume > 0 && t.resume >= t.repress) {
+          // 反対の方向は②が出たあとに入れたもの（出た時点では入っていなかった）→「先に離します」は当てはまらない
+          if (t.oppAtSpawn === false) return "△ 溜めやり直し：②が出たあとに反対の方向を入れました" + move;
+          return "△ 溜めやり直し：②が出たあとに反対の方向を離しました" + move + "。先に離します";
+        }
         return "△ 押し直し：②が出たあとに入れ直したので、溜めがやり直し" + move;
       default: {
         // ②が出た時点で、壁と反対の方向が入っていた（切り返しで前の方向を離し遅れた、左右を同時に入れていた）
@@ -184,7 +189,11 @@ window.TT_DASDRILL = (function () {
     r = j({ srcDir: 1, srcStart: -300, pressAt: 150, firstMove: 283 }); // 反対の方向が入ったまま②が出た
     check("opposite", r.grade === "none" && /反対の方向/.test(r.text), r);
     r = j({ srcStart: 20, repress: 1, resume: 1, firstMove: 290 }); // 反対の方向を②の出現後に離した
-    check("resume", r.grade === "repress" && /反対の方向を離しました/.test(r.text), r);
+    check("resume", r.grade === "repress" && /反対の方向を離しました/.test(r.text) && /先に離します/.test(r.text), r);
+    r = j({ srcStart: 20, repress: 1, resume: 1, oppAtSpawn: true, firstMove: 290 });
+    check("resumeOppHeld", r.grade === "repress" && /反対の方向を離しました/.test(r.text) && /先に離します/.test(r.text), r);
+    r = j({ srcStart: 20, repress: 1, resume: 1, oppAtSpawn: false, firstMove: 290 }); // 反対の方向を②の出現後に入れて離した
+    check("resumeOppAfter", r.grade === "repress" && /反対の方向を入れました/.test(r.text) && !/先に離します/.test(r.text), r);
     // 壁の方向は 1F で入れたが、反対の方向を離したのが 4F（溜めはそこから）→ 可・「離した」時刻で書く
     r = j({ srcStart: 66.7, pressAt: 16.7, preResume: true, firstMove: 200 });
     check("preResumeOk", r.grade === "ok" && /反対の方向を離したのは置いて 4F/.test(r.text) && /3F 以内に離すと ◎優/.test(r.text) && !/で入力/.test(r.text), r);

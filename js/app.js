@@ -4935,6 +4935,8 @@
     m.preResume = !!(want && want.resumed && want.start > m.tLock);
     // パッドで左右を両方入れたまま②が出た（入力なしの扱い）→ 文は「反対の方向が入っていました」にする
     if (!src && pad.enabled && pad.rawBoth) m.srcDir = -tr.dir;
+    // ②が出た時点で、反対の方向も実際に入っていたか（出たあとの「溜めやり直し」の文を、離し遅れ／あとから入れた で分ける）
+    m.oppAtSpawn = !!(tr.dir > 0 ? held.left : held.right) || !!(pad.enabled && pad.rawBoth);
     render();
   }
   function handleDasLock() {
@@ -4955,7 +4957,7 @@
       G.pieces++; G.active = null; G.queue = [];
       D.phase = "wait";
       D.m = { tLock: now, spawnAt: now + DAS_ARE, lastStep: now, maxGap: 0, pressAt: null, tSpawn: null,
-        srcDir: 0, srcStart: null, seenStart: null, firstMove: null, repress: 0, resume: 0, preResume: false, done: false, tEnd: null };
+        srcDir: 0, srcStart: null, seenStart: null, firstMove: null, repress: 0, resume: 0, preResume: false, oppAtSpawn: false, done: false, tEnd: null };
       render();
       return;
     }
@@ -4974,7 +4976,7 @@
       tLock: m.tLock || 0, tSpawn: m.tSpawn || 0, wallDir: tr.dir,
       srcDir: m.srcDir || 0, srcStart: (m.srcStart == null ? null : m.srcStart),
       pressAt: (m.pressAt == null ? null : m.pressAt), firstMove: (m.firstMove == null ? null : m.firstMove),
-      repress: m.repress || 0, resume: m.resume || 0, preResume: !!m.preResume, maxGap: m.maxGap || 0,
+      repress: m.repress || 0, resume: m.resume || 0, preResume: !!m.preResume, oppAtSpawn: !!m.oppAtSpawn, maxGap: m.maxGap || 0,
       das: settings.das, arr: settings.arr,
       areMs: (m.tSpawn != null && m.tLock != null) ? (m.tSpawn - m.tLock) : DAS_ARE,
       frameMs: D.ftyp || 0
