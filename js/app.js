@@ -1188,6 +1188,8 @@
   function undo() {
     // LST積み: 置き間違いは固定されず同じミノが出直すので、「戻す」は使わない（状態のずれを作らない）
     if (G.mode === "lst") { if (G.lst) { G.lst.fb = { text: "LST積みでは「戻す」は使いません（置き間違いは固定されません）" }; lstHint(); } return; }
+    // DAS練習: 時間を測る練習なので「戻す」は使わない（やり直しはリセット）
+    if (G.mode === "dasdrill") { dasSay("DAS練習では「戻す」は使いません（" + (keyForAction("reset") ? keyForAction("reset") + "＝" : "リセットで") + "同じ問題をやり直し）。"); return; }
     if (G.history.length === 0) return;
     // 時間制モードは終了後（完走・時間切れ・ゲームオーバー）に戻せない。
     // 戻せると計測が止まったまま続行でき、40LINEのベストが0分00秒00で保存されてしまう。
@@ -1343,6 +1345,7 @@
       // フィネスの横移動はセル単位でなく「押下1回=1アクション」で数える（DASは1回）。
       // 計数は離散押下点（pressMove / パッド方向確定 / タッチ左右）で行うため、ここでは数えない。
       if (dy > 0 && G.mode === "finesse") G._finSoft = true; // ソフトドロップを使った印（ミス診断を控えめにするため。記録のみ）
+      if (dx && G.das) dasNoteMove(); // DAS練習: ②が最初に横へ動いた時刻を控える（記録のみ）
       render(); return true;
     }
     return false;
@@ -1400,6 +1403,8 @@
     // 手順型(steps/fsteps)・ミノ順固定field型ではホールド無効（決め打ちのため）
     const lockedOrder = (G.mode === "template") &&
       (tplType() === "steps" || tplType() === "fsteps" || (G.template && G.template.queue));
+    // DAS練習: 出題の 2 個を順に置く練習なので、ホールドは使わない
+    if (G.mode === "dasdrill") { dasSay("DAS練習ではホールドを使いません。"); return; }
     startTimerIfNeeded();
     // LST積みでは「1 ミノにつき 1 回」の制限を掛けない（置き間違いは固定されないので、何度入れ替えても得をしない。
     // 制限があると、置けるミノを自分でホールドしたあと「置けないミノが出たのに入れ替えられない」状態になる）
@@ -1445,6 +1450,7 @@
     if (G.mode === "finesse") { handleFinesseLock(); return; }
     if (G.mode === "honeycup") { handleHoneycupLock(); return; }
     if (G.mode === "lst") { handleLstLock(); return; }
+    if (G.mode === "dasdrill") { handleDasLock(); return; }
     const a = G.active;
     pushHistory();
     // T-spin 判定（固定前の盤面で。Tの隅セルはT自身が占めないため pre-lock で正しい）
@@ -1663,6 +1669,7 @@
     G.hcCounted = false; G.hcRecorded = false;
     tpCancelAuto();
     G.lst = null; // LST積み∞（v84）の進行状態。startLst で作る
+    G.das = null; // DAS練習（v85）の進行状態。startDasDrill で作る
     setTa(""); // ライブ表示クリア（フリー/テンプレ等では非表示。各モード開始時に再設定）
     clearHeld();
     // リマップ取得モードが残っていると入力が吸われ続けるので解除
@@ -1797,6 +1804,8 @@
   function startTimerIfNeeded() {
     // テンプレ練習: 最初の操作の時刻を覚える（完成までの時間の記録用。表示や動きには使わない）
     if (G.mode === "honeycup") { if (!G.hcT0 && !G.hcDone) G.hcT0 = performance.now(); return; }
+    // DAS練習: ①の最初の操作の時刻を覚える（「2 個の合計時間」の表示用。動きには使わない）
+    if (G.mode === "dasdrill") { const D = G.das; if (D && D.phase === 1 && D.t0 == null && G.active) D.t0 = dasT(); return; }
     if (G.timedDone) return;
     if (G.mode === "sprint" || G.mode === "ultra" || (G.mode === "finesse" && G.finesseTimed)) {
       if (G.timerStart == null) G.timerStart = (typeof performance !== "undefined" ? performance.now() : 0);
@@ -2878,6 +2887,7 @@
   // 「次の形」操作（N キー / Joy-Con ZR）。完成後の進み方が「ランダムな形へ」ならランダム、それ以外は一覧の次の形。
   function tpNextAction() {
     if (G.mode === "lst") { lstSkip(); return; } // LST積み: いまのラウンドを飛ばして次へ
+    if (G.mode === "dasdrill") { dasSkip(); return; } // DAS練習: 別の問題へ（集計しない）
     if (G.mode !== "honeycup" || ED.open) return;
     // 形が1つだけのテンプレでは、盤面を作り直さない（ZR の押し間違いが「やり直し」になるのを防ぐ。やり直しは R／＋）
     if (tpForms().length < 2) {
@@ -2910,6 +2920,9 @@
     const lg = $("lst-key-guide"), ln = $("lst-key-next");
     if (lg) lg.textContent = gs ? "（" + gs + "でも切替）" : "";
     if (ln) ln.textContent = [rk ? rk + "＝最初から" : "", ns ? ns + "＝このラウンドを飛ばす" : ""].filter(Boolean).join("／") + ((rk || ns) ? "。" : "");
+    // DAS練習のパネル（リセット＝同じ問題をやり直す／次へ＝別の問題）
+    const dn = $("das-key-next");
+    if (dn) dn.textContent = [rk ? rk + "＝同じ問題をやり直す" : "", ns ? ns + "＝別の問題にする" : ""].filter(Boolean).join("／") + ((rk || ns) ? "。" : "");
   }
   function tpSetSupply(v) {
     if (TP_SUPPLY.indexOf(v) < 0) return;
@@ -3741,6 +3754,33 @@
       }
       bctx.restore();
     }
+    // DAS練習: ①②の置き場所。いま置くほうを黄色、次のほうを水色の枠で示し、番号を付ける。
+    if (G.mode === "dasdrill" && G.das && G.das.t1 && G.das.t2) {
+      const D = G.das, first = (D.phase === 1);
+      const drawT = function (cells, label, cur) {
+        bctx.save();
+        bctx.strokeStyle = cur ? "rgba(255,255,80,0.95)" : "rgba(120,215,255,0.85)";
+        bctx.fillStyle = cur ? "rgba(255,255,80,0.12)" : "rgba(120,215,255,0.08)";
+        bctx.lineWidth = 2;
+        let top = null;
+        for (let i = 0; i < cells.length; i++) {
+          const r = cells[i][0], c = cells[i][1];
+          if (r < 0) continue;
+          bctx.fillRect(c * CELL + 2, r * CELL + 2, CELL - 4, CELL - 4);
+          bctx.strokeRect(c * CELL + 2, r * CELL + 2, CELL - 4, CELL - 4);
+          if (!top || r < top[0] || (r === top[0] && c < top[1])) top = [r, c];
+        }
+        if (top) {
+          bctx.fillStyle = cur ? "#fff36b" : "#9be0ff";
+          bctx.font = "bold " + Math.round(CELL * 0.6) + "px system-ui";
+          bctx.textAlign = "center"; bctx.textBaseline = "middle";
+          bctx.fillText(label, top[1] * CELL + CELL / 2, top[0] * CELL + CELL / 2 + 1);
+        }
+        bctx.restore();
+      };
+      if (first) drawT(D.t1, "①", true);
+      drawT(D.t2, "②", !first);
+    }
     // 完成形テンプレ(field型)の目標: 全体のうすい色オーバーレイ
     // 収録セットアップ(暗記モード)はヒントレベルで強度を変える: 0お手本/1カラー/2シルエット/3チラ見/4暗記テスト
     if (settings.showHint && G.mode === "template" && tplType() === "field" && G.template && G.template.field && !G.invalidForm) {
@@ -3872,6 +3912,8 @@
   }
 
   // ===== 入力(DAS/ARR付き) =====
+  // inputStep の処理中だけ、そのフレームの時刻が入る（DAS練習の計測用。パッドの入力時刻はフレーム単位でしか分からない）。
+  let _stepNow = null;
   const held = {}; // {move:{dir,start,last,fired}, soft, left:bool, right:bool}
   function pressMove(dir) {
     const fin = finLogOn();
@@ -3904,7 +3946,11 @@
   }
   // 1フレームぶんの入力処理（inputLoop から毎フレーム呼ぶ。検証では時刻を渡して単独で呼べる）
   function inputStep(now) {
+    _stepNow = now; // DAS練習の計測用（このフレームの時刻。下の finally で必ず消す）
     try {
+      // DAS練習: ①を置いたあとの出現待ちが済んでいたら②を出す（このモードだけ。ほかのモードでは何もしない）。
+      // 先に出しておくと、溜めの済んだ長押しがこのフレームのうちに②へ効く。
+      if (G.mode === "dasdrill" && appView === "game") dasStep(now);
       // 横移動のDAS/ARR（ぷよテト2同様、長押しでそのまま壁方向へ連続移動。フィネスでも有効）
       if (held.move) {
         const h = held.move;
@@ -3929,6 +3975,7 @@
       // タイムアタックの表示更新＆終了判定（最初の操作で計測開始済み）
       if (G.mode === "sprint" || G.mode === "ultra" || (G.mode === "finesse" && G.finesseTimed)) updateTimedDisplay(now);
     } catch (e) { /* 1フレームの例外でループを止めない（ゲームパッド/長押しの永久停止を防ぐ） */ }
+    finally { _stepNow = null; }
   }
   function inputLoop(now) {
     inputStep(now);
@@ -3970,7 +4017,7 @@
     { k: "left", label: "左移動" }, { k: "right", label: "右移動" }, { k: "soft", label: "ソフトドロップ" },
     { k: "hard", label: "ハードドロップ" }, { k: "cw", label: "右回転" }, { k: "ccw", label: "左回転" },
     { k: "rot180", label: "180°回転" }, { k: "hold", label: "ホールド" }, { k: "undo", label: "一手戻す" }, { k: "reset", label: "リセット" },
-    { k: "next", label: "次へ（テンプレ練習・LST）" }, { k: "guide", label: "ガイド切替（テンプレ練習・LST）" },
+    { k: "next", label: "次へ（テンプレ練習・LST・DAS練習）" }, { k: "guide", label: "ガイド切替（テンプレ練習・LST）" },
   ];
   const NEW_ACTIONS = ["next", "guide"]; // v83 で追加。保存済みの割当と重なる既定値は外す（下の移行処理）
   function loadMap(lsKey, def) {
@@ -4613,8 +4660,307 @@
     }
   };
 
+  // ===== DAS練習（v85）: 次のミノへの持ち越し =====
+  // 出題と判定は js/das_drill.js（window.TT_DASDRILL）。ここは進行・計測・表示だけ。
+  //   1 問 = ①を置く → このモードの中だけ、次のミノの出現を約 0.12 秒（7 フレーム）待つ → ②を壁に寄せて置く。
+  //   待ちの間に②の方向を入れておくと、溜め（DAS）が出現前から進み、②が出てすぐ壁へ走る。
+  // 既存の入力処理（DAS/ARR・キー・パッド）は変えない。計測は held.move / pad.moveDir / pad.moveStart を読むだけ。
+  // 保存（追加のみ。既存のキーには触れない）:
+  //   tt_dasdrill_v1 = {"v":1,"pattern":"mix|hold|tap|switch|neutral","dir":"both|L|R",
+  //                     "stats":{"hold":{"good":n,"ok":n,"none":n,"re":n}, "tap":{…}, "switch":{…}, "neutral":{…}}}
+  //   good＝優、ok＝可、none＝先行入力なし、re＝押し直し。位置違い・処理落ちなどの集計外は数えない。
+  const DASD = window.TT_DASDRILL || null;
+  const DAS_KEY = "tt_dasdrill_v1";
+  const DAS_PATS = DASD ? DASD.PATTERNS : ["hold", "tap", "switch", "neutral"];
+  const DAS_ARE = 7 * (1000 / 60); // ①を置いてから②が出るまでの待ち（このモードだけ）
+  function dasLoad() {
+    const out = { pattern: "mix", dir: "both", stats: {} };
+    DAS_PATS.forEach(function (p) { out.stats[p] = { good: 0, ok: 0, none: 0, re: 0 }; });
+    try {
+      const o = JSON.parse(localStorage.getItem(DAS_KEY) || "null");
+      if (o && typeof o === "object") {
+        const num = function (v) { v = Math.floor(Number(v)); return (isFinite(v) && v > 0) ? v : 0; };
+        if (o.pattern === "mix" || DAS_PATS.indexOf(o.pattern) >= 0) out.pattern = o.pattern;
+        if (o.dir === "both" || o.dir === "L" || o.dir === "R") out.dir = o.dir;
+        if (o.stats && typeof o.stats === "object") DAS_PATS.forEach(function (p) {
+          const s = o.stats[p]; if (!s || typeof s !== "object") return;
+          out.stats[p] = { good: num(s.good), ok: num(s.ok), none: num(s.none), re: num(s.re) };
+        });
+      }
+    } catch (e) {}
+    return out;
+  }
+  let DASS = dasLoad();
+  function dasSave() {
+    try { localStorage.setItem(DAS_KEY, JSON.stringify({ v: 1, pattern: DASS.pattern, dir: DASS.dir, stats: DASS.stats })); } catch (e) {}
+  }
+  // 別の画面（タブ）で更新された記録を取り込む。出題の設定は、進行中の練習を変えないよう今の値のまま。
+  window.addEventListener("storage", function (e) {
+    if (e.key !== DAS_KEY && e.key !== null) return;
+    const o = dasLoad();
+    o.pattern = DASS.pattern; o.dir = DASS.dir;
+    DASS = o;
+    dasPanelRefresh();
+  });
+  // 計測用の時刻: フレーム処理の中ならそのフレームの時刻、キー入力などフレームの外ならいまの時刻
+  function dasT() { return _stepNow != null ? _stepNow : performance.now(); }
+  // いま入っている横方向と、その押し始めの時刻（キーボードとパッドの既存の入力状態を読むだけ）
+  function dasSrc() {
+    const c = [];
+    if (held.move) c.push({ dir: held.move.dir, start: held.move.start });
+    if (pad.moveDir) c.push({ dir: pad.moveDir, start: pad.moveStart });
+    return c;
+  }
+  // dir の向きで入っている入力のうち、押し始めがいちばん早いもの（無ければ null）
+  function dasSrcFor(dir) {
+    let best = null;
+    dasSrc().forEach(function (s) { if (s.dir === dir && (!best || s.start < best.start)) best = s; });
+    return best;
+  }
+  function dasDirWord(d) { return d < 0 ? "左" : "右"; }
+  function dasArrow(d) { return d < 0 ? "←" : "→"; }
+  // 出題の説明（1 行）
+  function dasGuide(tr) {
+    const a = dasArrow(tr.dir), w = dasDirWord(tr.dir) + "の壁";
+    if (tr.pattern === "hold") return "【長押しのまま】" + a + " を押したまま ① を置く → 離さずに ② も" + w + "へ。";
+    if (tr.pattern === "tap") return "【タップから】① は " + a + " を 1 回 → 置いたらすぐ " + a + " を長押し → ② を" + w + "へ。";
+    if (tr.pattern === "switch") return "【切り返し】① は" + dasDirWord(-tr.dir) + "の壁 → 置いたらすぐ " + a + " を長押し → ② を" + w + "へ。";
+    return "【移動なしから】① は動かさずに置く → 置いたらすぐ " + a + " を長押し → ② を" + w + "へ。";
+  }
+  function dasHint() {
+    const D = G.das; if (!D) return;
+    const body = D.trial ? dasGuide(D.trial) : "";
+    flashHint([D.fb ? D.fb.text : "", body].filter(Boolean).join(" ｜ "), !!(D.fb && D.fb.bad));
+  }
+  // ひとこと（ホールド・戻すを押したときなど）。直前の結果は消さずに、説明の前へ出す
+  function dasSay(text) {
+    const D = G.das; if (!D) return;
+    const body = D.trial ? dasGuide(D.trial) : "";
+    flashHint([text, body].filter(Boolean).join(" ｜ "), false);
+  }
+  function dasStatus() {
+    const D = G.das;
+    if (D) {
+      const s = D.sess, n = s.good + s.ok + s.none + s.re;
+      setTa("◎優 " + s.good + " ｜ ○可 " + s.ok + " ｜ △ " + (s.none + s.re) + (n ? "（" + n + " 問）" : ""));
+    }
+    dasPanelRefresh();
+  }
+  function dasPanelRefresh() {
+    const pt = $("das-pattern"), dr = $("das-dir"), st = $("das-stats"), cf = $("das-cfg");
+    if (pt) pt.value = DASS.pattern;
+    if (dr) dr.value = DASS.dir;
+    if (cf) {
+      const fr = function (ms) { return Math.round(ms / (1000 / 60)); };
+      cf.textContent = "いまの設定: 溜め（DAS）" + settings.das + "ms＝約 " + fr(settings.das) + "F ／ このモードの出現待ち 7F（約 0.12 秒）";
+    }
+    if (st) {
+      let any = false;
+      // パネルの幅で折り返さないよう、種類は短い名前で書く
+      const SHORT = { hold: "長押し", tap: "タップ", "switch": "切り返し", neutral: "移動なし" };
+      const rows = DAS_PATS.map(function (p) {
+        const s = DASS.stats[p], n = s.good + s.ok + s.none + s.re;
+        if (n) any = true;
+        return (SHORT[p] || p) + ": " + (n ? "優 " + s.good + "・可 " + s.ok + "・△ " + (s.none + s.re) : "—");
+      });
+      st.textContent = any ? "これまでの記録\n" + rows.join("\n") : "まだ記録がありません。";
+    }
+  }
+  function startDasDrill() {
+    if (G.chain) G.chain.on = false;
+    G.mode = "dasdrill"; G.template = null; resetCommon();
+    modeLabel.textContent = "DAS練習（次のミノへ持ち越し）";
+    if (!DASD) { flashHint("DAS練習のデータを読み込めませんでした。ページを再読み込みしてください。", true); render(); return; }
+    G.das = { trial: null, phase: 0, t1: null, t2: null, t0: null, m: null, fb: null, last: null, sess: { good: 0, ok: 0, none: 0, re: 0 } };
+    dasStatus();
+    dasNewTrial(false);
+  }
+  // 問題を出す。same=true なら同じ問題をもう一度（位置違い・集計外のとき、リセットのとき）
+  function dasNewTrial(same, forced) {
+    const D = G.das; if (!D || !DASD) return;
+    if (forced) D.trial = forced;
+    else if (!same || !D.trial) {
+      D.trial = DASD.makeTrial(Math.random, DASS.pattern === "mix" ? undefined : DASS.pattern,
+        DASS.dir === "L" ? -1 : (DASS.dir === "R" ? 1 : undefined));
+    }
+    const tr = D.trial;
+    G.grid = E.emptyGrid(); G.hold = null; G.canHold = true; G.over = false; G.history = [];
+    G.lastRotation = false; G.targetCells = null;
+    // ①の置き場所と、①を置いたあとの盤面での②の置き場所
+    D.t1 = DASD.targetCells(G.grid, tr.p1.piece, tr.p1.px);
+    const g2 = E.cloneGrid(G.grid);
+    for (let i = 0; i < D.t1.length; i++) if (D.t1[i][0] >= 0) g2[D.t1[i][0]][D.t1[i][1]] = E.PIECES[tr.p1.piece].color;
+    D.t2 = DASD.targetCells(g2, tr.p2.piece, tr.p2.px);
+    D.phase = 1; D.t0 = null; D.m = null;
+    G.active = E.spawnState(tr.p1.piece);
+    G.queue = [tr.p2.piece]; // ネクスト欄に②を見せる
+    clearHeld(true); // 前の問題で入れっぱなしの方向を、新しい①には持ち越さない（一度離すまで無視）
+    dasHint();
+    render();
+  }
+  function dasRetry() {
+    const D = G.das; if (!D || G.mode !== "dasdrill" || appView !== "game") return;
+    D.fb = { text: "同じ問題をやり直します。" };
+    dasNewTrial(true);
+  }
+  // 「次へ」（N／Joy-Con ZR）: 別の問題にする（集計しない）
+  function dasSkip() {
+    const D = G.das; if (!D || G.mode !== "dasdrill" || appView !== "game") return;
+    D.fb = { text: "別の問題にしました。" };
+    dasNewTrial(false);
+  }
+  // ②が最初に横へ動いた時刻（tryMove から呼ぶ。記録のみ）
+  function dasNoteMove() {
+    const D = G.das;
+    if (D && D.phase === 2 && D.m && D.m.firstMove == null) D.m.firstMove = dasT();
+  }
+  // 毎フレーム（inputStep の先頭）: 出現待ちが済んだら②を出す。あわせて、方向の入れ直しとフレーム間隔を見る
+  function dasStep(now) {
+    const D = G.das; if (!D) return;
+    // ふだんのフレーム間隔を覚える（画面の更新が 30Hz などでも、毎回「処理落ち」と判定しないための基準）。
+    // 短い間隔にはすぐ合わせ、長い間隔にはゆっくり寄せる（たまの処理落ちでは基準が動かない）。
+    if (D.fLast != null) {
+      const g = now - D.fLast;
+      if (g > 0 && g < 250) D.ftyp = (D.ftyp == null || g < D.ftyp) ? g : (D.ftyp * 0.95 + g * 0.05);
+    }
+    D.fLast = now;
+    if (!D.m || (D.phase !== "wait" && D.phase !== 2)) return;
+    const m = D.m, tr = D.trial;
+    if (!m.done) {
+      m.maxGap = Math.max(m.maxGap, now - m.lastStep); m.lastStep = now;
+      const cur = dasSrcFor(tr.dir);
+      // ①を置いたあと、最初に②の方向を入れた時刻（表示用）
+      if (cur && m.pressAt == null && cur.start >= m.tLock) m.pressAt = cur.start;
+      // ②が出たあとに、②の方向を入れ直した（溜めがやり直しになった）回数
+      if (D.phase === 2 && cur && cur.start !== m.seenStart) {
+        if (cur.start > m.tSpawn) m.repress++;
+        m.seenStart = cur.start;
+      }
+      // ②が壁に着いたら計測おわり（そのあとの考える時間は、処理落ちの検出に含めない）
+      if (D.phase === 2 && G.active && G.active.px === tr.p2.px) m.done = true;
+    }
+    if (D.phase === "wait" && now >= m.spawnAt - 2) dasSpawn2(now);
+  }
+  function dasSpawn2(now) {
+    const D = G.das, m = D.m, tr = D.trial;
+    G.active = E.spawnState(tr.p2.piece);
+    G.canHold = true; G.lastRotation = false;
+    D.phase = 2;
+    m.tSpawn = now;
+    // ②が出た時点で入っている方向（②の壁の向きを優先）と、その押し始め
+    const want = dasSrcFor(tr.dir), any = dasSrc();
+    const src = want || (any.length ? any[0] : null);
+    m.srcDir = src ? src.dir : 0; m.srcStart = src ? src.start : null;
+    m.seenStart = want ? want.start : null;
+    render();
+  }
+  function handleDasLock() {
+    const D = G.das, a = G.active;
+    if (!D || !DASD || !a || !D.trial) return;
+    const now = dasT();
+    const key = E.cellKey(E.absCells(a.piece, a.rot, a.px, a.py));
+    if (D.phase === 1) {
+      const ok1 = (key === E.cellKey(D.t1));
+      if (!ok1) {
+        // パッドで「方向」と「ドロップ」が同じフレームに入ると、方向が先に処理されて①が 1 マスずれる。
+        // 実機では起きないずれなので、位置違いではなく集計外としてやり直す。
+        const simul = (_stepNow != null && pad.moveDir !== 0 && pad.moveStart === _stepNow);
+        dasFinish({ ok1: simul, ok2: false, simul: simul });
+        return;
+      }
+      E.lock(G.grid, a.piece, a.rot, a.px, a.py);
+      G.pieces++; G.active = null; G.queue = [];
+      D.phase = "wait";
+      D.m = { tLock: now, spawnAt: now + DAS_ARE, lastStep: now, maxGap: 0, pressAt: null, tSpawn: null,
+        srcDir: 0, srcStart: null, seenStart: null, firstMove: null, repress: 0, done: false, tEnd: null };
+      render();
+      return;
+    }
+    if (D.phase === 2) {
+      const ok2 = (key === E.cellKey(D.t2));
+      if (ok2) G.pieces++;
+      D.m.tEnd = now; D.m.done = true;
+      dasFinish({ ok1: true, ok2: ok2, simul: false });
+    }
+  }
+  // 1 問の結果を出して、次の問題へ（集計外のときは同じ問題をもう一度）
+  function dasFinish(res) {
+    const D = G.das, m = D.m || {}, tr = D.trial;
+    const t = {
+      ok1: !!res.ok1, ok2: !!res.ok2, simul: !!res.simul,
+      tLock: m.tLock || 0, tSpawn: m.tSpawn || 0, wallDir: tr.dir,
+      srcDir: m.srcDir || 0, srcStart: (m.srcStart == null ? null : m.srcStart),
+      pressAt: (m.pressAt == null ? null : m.pressAt), firstMove: (m.firstMove == null ? null : m.firstMove),
+      repress: m.repress || 0, maxGap: m.maxGap || 0,
+      das: settings.das, arr: settings.arr,
+      areMs: (m.tSpawn != null && m.tLock != null) ? (m.tSpawn - m.tLock) : DAS_ARE,
+      frameMs: D.ftyp || 0
+    };
+    const r = DASD.judge(t);
+    let text = DASD.describe(r, t);
+    let total = null;
+    if (r.counted) {
+      const k = (r.grade === "good") ? "good" : (r.grade === "ok") ? "ok" : (r.grade === "repress") ? "re" : "none";
+      DASS.stats[tr.pattern][k]++; D.sess[k]++;
+      dasSave();
+      if (D.t0 != null && m.tEnd != null && m.tEnd >= D.t0) { total = m.tEnd - D.t0; text += "（2 個で " + (total / 1000).toFixed(2) + " 秒）"; }
+      sfx(r.grade === "good" ? "perfect" : (r.grade === "ok" ? "clear" : "wrong"));
+    } else if (r.grade === "pos1" || r.grade === "pos2") sfx("wrong");
+    D.fb = { text: text, bad: (r.grade === "pos1" || r.grade === "pos2") };
+    D.last = { grade: r.grade, counted: r.counted, lead: r.lead, off: r.off, stiff: r.stiff, need: r.need, total: total, pattern: tr.pattern, dir: tr.dir, t: t };
+    dasStatus();
+    dasNewTrial(!r.counted);
+  }
+  function dasSetPattern(v) {
+    if (v !== "mix" && DAS_PATS.indexOf(v) < 0) return;
+    DASS.pattern = v; dasSave(); dasPanelRefresh();
+    if (G.mode === "dasdrill" && G.das && appView === "game") { G.das.fb = null; dasNewTrial(false); }
+  }
+  function dasSetDir(v) {
+    if (v !== "both" && v !== "L" && v !== "R") return;
+    DASS.dir = v; dasSave(); dasPanelRefresh();
+    if (G.mode === "dasdrill" && G.das && appView === "game") { G.das.fb = null; dasNewTrial(false); }
+  }
+  function dasResetStats() {
+    const any = DAS_PATS.some(function (p) { const s = DASS.stats[p]; return s.good || s.ok || s.none || s.re; });
+    if (!any) return;
+    if (!window.confirm("DAS練習の記録を消します。よろしいですか？")) return;
+    DAS_PATS.forEach(function (p) { DASS.stats[p] = { good: 0, ok: 0, none: 0, re: 0 }; });
+    if (G.das) G.das.sess = { good: 0, ok: 0, none: 0, re: 0 };
+    dasSave(); dasStatus();
+  }
+  // 検証用フック（画面からは使わない）
+  window.__DAS = {
+    on: function () { return !!DASD; },
+    cfg: function () { return JSON.parse(JSON.stringify(DASS)); },
+    are: DAS_ARE,
+    state: function () {
+      const D = G.das;
+      return {
+        mode: G.mode, phase: D && D.phase, trial: D && D.trial ? JSON.parse(JSON.stringify(D.trial)) : null,
+        t1: D && D.t1, t2: D && D.t2, m: D && D.m ? JSON.parse(JSON.stringify(D.m)) : null, t0: D && D.t0,
+        fb: D && D.fb, last: D && D.last ? JSON.parse(JSON.stringify(D.last)) : null, sess: D && D.sess ? JSON.parse(JSON.stringify(D.sess)) : null,
+        active: G.active ? { piece: G.active.piece, px: G.active.px, py: G.active.py, rot: G.active.rot } : null,
+        queue: G.queue.slice(0, 5), held: held.move ? { dir: held.move.dir, start: held.move.start, fired: held.move.fired } : null,
+        pad: { dir: pad.moveDir, start: pad.moveStart, block: pad.blockDir }
+      };
+    },
+    step: function (now) { inputStep(now); return G.active ? G.active.px : null; }, // 入力処理を 1 フレームぶん進める（時刻指定）
+    force: function (pattern, dir, p1, p2) { // 決まった問題を出す（検証用）
+      if (!G.das || !DASD) return null;
+      const tr = DASD.makeTrial(Math.random, pattern, dir);
+      if (p1) { tr.p1.piece = p1; const c = DASD.cols(p1); tr.p1.px = pattern === "hold" ? DASD.wallPx(p1, dir) : pattern === "tap" ? c.spawn + dir : pattern === "switch" ? DASD.wallPx(p1, -dir) : c.spawn; }
+      if (p2) { tr.p2.piece = p2; tr.p2.px = DASD.wallPx(p2, dir); }
+      G.das.fb = null; dasNewTrial(false, tr);
+      return JSON.parse(JSON.stringify(tr));
+    },
+    setPattern: dasSetPattern, setDir: dasSetDir, skip: dasSkip, retry: dasRetry, resetStats: dasResetStats,
+    reload: function () { DASS = dasLoad(); dasPanelRefresh(); return JSON.parse(JSON.stringify(DASS)); }
+  };
+
   function doReset() {
     if (G.mode === "lst") { startLst(); return; }
+    if (G.mode === "dasdrill") { if (G.das && G.das.trial) dasRetry(); else startDasDrill(); return; } // DAS練習: 同じ問題をやり直す
     if (G.mode === "free") startFree();
     else if (G.mode === "template") resetTemplate();
     else if (G.mode === "sprint") startSprint();
@@ -4645,6 +4991,10 @@
     const lp = $("lst-panel");
     if (lp) lp.style.display = (mode === "lst") ? "" : "none";
     if (g) g.classList.toggle("lst-mode", mode === "lst");
+    // DAS練習のときだけ設定パネルを表示。ヒント欄の高さも同じく固定する
+    const dp = $("das-panel");
+    if (dp) dp.style.display = (mode === "dasdrill") ? "" : "none";
+    if (g) g.classList.toggle("das-mode", mode === "dasdrill");
     padPrevReset(); menuNav.dir = ""; // 画面切替でパッドのエッジ状態をリセット（押しっぱなし誤爆防止）
   }
   function showMenu() {
@@ -4745,13 +5095,18 @@
   // ===== 画面UI構築 =====
   function buildUI() {
     // メニュー画面のモードボタン（data-mode で該当モードを開始しゲーム画面へ）
-    const MODE_START = { free: startFree, sprint: startSprint, ultra: startUltra, template: startHoneycup, finesse: startFinesse, finesse20: startFinesse20, lst: startLst };
+    const MODE_START = { free: startFree, sprint: startSprint, ultra: startUltra, template: startHoneycup, finesse: startFinesse, finesse20: startFinesse20, lst: startLst, dasdrill: startDasDrill };
     // LST積み∞の設定パネル
     if ($("lst-level")) $("lst-level").addEventListener("change", function (e) { lstSetLevel(e.target.value); e.target.blur(); });
     if ($("lst-side")) $("lst-side").addEventListener("change", function (e) { lstSetSide(e.target.value); e.target.blur(); });
     if ($("lst-guide")) $("lst-guide").addEventListener("change", function (e) { lstSetGuide(e.target.checked); e.target.blur(); });
     if ($("btn-lst-reset")) $("btn-lst-reset").addEventListener("click", function () { lstResetStats(); this.blur(); });
     lstPanelRefresh();
+    // DAS練習の設定パネル
+    if ($("das-pattern")) $("das-pattern").addEventListener("change", function (e) { dasSetPattern(e.target.value); e.target.blur(); });
+    if ($("das-dir")) $("das-dir").addEventListener("change", function (e) { dasSetDir(e.target.value); e.target.blur(); });
+    if ($("btn-das-reset")) $("btn-das-reset").addEventListener("click", function () { dasResetStats(); this.blur(); });
+    dasPanelRefresh();
     Array.prototype.forEach.call(document.querySelectorAll(".menu-btn"), function (b) {
       b.addEventListener("click", function () {
         const fn = MODE_START[b.getAttribute("data-mode")];

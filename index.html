@@ -10,14 +10,14 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-180.png" />
-  <link rel="stylesheet" href="css/style.css?v=84" />
+  <link rel="stylesheet" href="css/style.css?v=85" />
 </head>
 <body>
   <!-- ============ メニュー画面（最初に表示・モード選択） ============ -->
   <div id="view-menu" class="view-menu">
     <header class="menu-head">
       <h1>テトリス練習ツール</h1>
-      <span id="app-version" class="ver">v84</span>
+      <span id="app-version" class="ver">v85</span>
     </header>
     <p class="menu-sub">練習したいモードを選んでスタート<br><small style="color:var(--muted)">Joy-Con / キーボードでも操作できます（十字・スティック＝移動 ／ A・Enter＝決定 ／ ＋長押し＝メニューへ戻る）</small></p>
 
@@ -29,6 +29,7 @@
       <button class="menu-btn" data-mode="finesse"><span class="mb-title">最適化</span><span class="mb-desc">最少操作で置く</span></button>
       <button class="menu-btn" data-mode="finesse20"><span class="mb-title">最適化 20秒</span><span class="mb-desc">20秒チャレンジ</span></button>
       <button class="menu-btn" data-mode="lst"><span class="mb-title">LST積み∞</span><span class="mb-desc">T-Spin ダブルを繰り返す</span></button>
+      <button class="menu-btn" data-mode="dasdrill"><span class="mb-title">DAS練習</span><span class="mb-desc">次のミノへ持ち越す</span></button>
     </div>
 
     <details class="menu-settings">
@@ -178,6 +179,33 @@
           </div>
         </div>
 
+        <!-- DAS練習のときだけ表示（showGameで切替） -->
+        <div id="das-panel" style="display:none">
+          <div class="panel">
+            <div class="panel-title">DAS練習</div>
+            <label class="fin-row tp-row"><span>出題</span>
+              <select id="das-pattern" class="tp-jump" aria-label="出題の種類">
+                <option value="mix">おまかせ（4 種類から）</option>
+                <option value="hold">長押しのまま継続</option>
+                <option value="tap">タップから継続</option>
+                <option value="switch">反対の壁へ切り返し</option>
+                <option value="neutral">移動なしから</option>
+              </select>
+            </label>
+            <label class="fin-row tp-row"><span>向き</span>
+              <select id="das-dir" class="tp-jump" aria-label="壁の向き">
+                <option value="both">左右どちらも</option>
+                <option value="L">左の壁だけ</option>
+                <option value="R">右の壁だけ</option>
+              </select>
+            </label>
+            <div id="das-cfg" class="note"></div>
+            <div id="das-stats" class="note tp-status">まだ記録がありません。</div>
+            <button id="btn-das-reset" class="ctrl-btn small">記録を消す</button>
+            <p class="note"><b>①</b>（黄色）を置くと、このモードだけ次のミノが少し遅れて出ます。その間に <b>②</b> の壁の方向を入れておくと、溜めが先に進み、②が出てすぐ壁へ走ります。判定は、②が出た時点で方向がどれだけ前から入っていたか。<b>◎優</b>＝押したまま、または置いてすぐ ／ <b>○可</b>＝出る前に入れた ／ <b>△</b>＝出たあとに入れた・入れ直した。置く場所が違うときは数えずに同じ問題をもう一度。キーボードは、反対側のキーを離した時点で溜めがやり直しになります（先に離してから押す）。タッチ操作には長押しの連続移動がないので、キーボードか Joy-Con で練習します。<span id="das-key-next">R＝同じ問題をやり直す／N キー／Joy-Con ZR＝別の問題にする。</span></p>
+          </div>
+        </div>
+
         <!-- テンプレ練習モードのときだけ表示（showGameで切替） -->
         <div id="tp-panel" style="display:none">
           <div class="panel">
@@ -286,20 +314,21 @@
   </div>
 
   <!-- ビルド不要・classic script（file:// でも動く） -->
-  <script src="js/engine.js?v=84"></script>
-  <script src="js/templates.js?v=84"></script>
-  <script src="js/catalog.js?v=84"></script>
-  <script src="js/catalog_data.js?v=84"></script>
-  <script src="js/fumen.js?v=84"></script>
-  <script src="js/honeycup.js?v=84"></script>
-  <script src="js/honeycup_patterns.js?v=84"></script>
-  <script src="js/templates_practice.js?v=84"></script>
-  <script src="js/templates_midgame.js?v=84"></script>
-  <script src="js/templates_lst.js?v=84"></script>
-  <script src="js/finesse.js?v=84"></script>
-  <script src="js/tp_solver.js?v=84"></script>
-  <script src="js/lst_loop.js?v=84"></script>
-  <script src="js/app.js?v=84"></script>
+  <script src="js/engine.js?v=85"></script>
+  <script src="js/templates.js?v=85"></script>
+  <script src="js/catalog.js?v=85"></script>
+  <script src="js/catalog_data.js?v=85"></script>
+  <script src="js/fumen.js?v=85"></script>
+  <script src="js/honeycup.js?v=85"></script>
+  <script src="js/honeycup_patterns.js?v=85"></script>
+  <script src="js/templates_practice.js?v=85"></script>
+  <script src="js/templates_midgame.js?v=85"></script>
+  <script src="js/templates_lst.js?v=85"></script>
+  <script src="js/finesse.js?v=85"></script>
+  <script src="js/tp_solver.js?v=85"></script>
+  <script src="js/lst_loop.js?v=85"></script>
+  <script src="js/das_drill.js?v=85"></script>
+  <script src="js/app.js?v=85"></script>
 
   <!-- PWA: Service Worker 登録（http(s) のときだけ。file:// 直開きでは何もしない）
        方針: バージョンを上げたら手動リロード不要で自動更新する。
