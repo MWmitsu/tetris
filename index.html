@@ -164,6 +164,7 @@
                 <option value="1">1：T だけ入れる</option>
                 <option value="2">2：壁 → 屋根 → T</option>
                 <option value="3">3：ランダム＋ホールド</option>
+                <option value="4">4：実戦（7 種 1 巡）</option>
               </select>
             </label>
             <label class="fin-row tp-row"><span>向き</span>
@@ -172,10 +173,17 @@
                 <option value="R">右端で積む</option>
               </select>
             </label>
+            <label class="fin-row tp-row" id="lst-start-row" style="display:none"><span>始め方</span>
+              <select id="lst-start" class="tp-jump" aria-label="始める形">
+                <option value="form">LST の形から</option>
+                <option value="empty">空の盤面から</option>
+              </select>
+            </label>
             <label class="toggle"><input type="checkbox" id="lst-guide" checked> 🎯 置く場所を表示<span id="lst-key-guide">（G キー／Joy-Con 右スティック押し込みでも切替）</span></label>
             <div id="lst-stats" class="note tp-status">まだ記録がありません。</div>
             <button id="btn-lst-reset" class="ctrl-btn small">記録を消す</button>
-            <p class="note"><b>壁 → 屋根 → T</b> の 3 個で 1 ラウンド。T は縦にして <b>↓ で穴の底まで下ろし</b>、<b>底で回してから</b>ドロップで確定すると T-Spin ダブルになり、次の形が残ります（回す前にドロップすると入りません。タッチ操作は ↓ を底まで続けて押します）。置く場所が違うと<b>固定されず</b>同じミノが出直します（連続数だけ 0 に戻る）。反対側の 5 列は自動で埋まり、T-Spin ダブル 8 回ごとに <b>I</b> が出ます（空いている列に縦で入れてテトリス）。<span id="lst-key-next">R＝最初から／N キー／Joy-Con ZR＝このラウンドを飛ばす。</span></p>
+            <p class="note" id="lst-note-loop"><b>壁 → 屋根 → T</b> の 3 個で 1 ラウンド。T は縦にして <b>↓ で穴の底まで下ろし</b>、<b>底で回してから</b>ドロップで確定すると T-Spin ダブルになり、次の形が残ります（回す前にドロップすると入りません。タッチ操作は ↓ を底まで続けて押します）。置く場所が違うと<b>固定されず</b>同じミノが出直します（連続数だけ 0 に戻る）。反対側の 5 列は自動で埋まり、T-Spin ダブル 8 回ごとに <b>I</b> が出ます（空いている列に縦で入れてテトリス）。<span id="lst-key-next">R＝最初から／N キー／Joy-Con ZR＝このラウンドを飛ばす。</span></p>
+            <p class="note" id="lst-note-battle" style="display:none"><b>本物の 7 種 1 巡</b>で、全部のミノを自分で積みます（置いたミノはすべて固定。ホールドは 1 ミノに 1 回）。井戸（1 列あける列）は端から 3 列目。井戸の両隣 2 列ずつで <b>T の穴</b>を作り、T は縦にして <b>↓ で穴の底まで下ろし、底で回してから</b>ドロップ。残りのミノは反対側の 5 列へ、穴を作らずに積みます。<b>連続</b>＝T-Spin ダブルを続けた回数（T をそれ以外で固定すると 0）。<b>余り</b>＝反対側が、次の T-Spin ダブルに要る高さより何段多いか（足りないときは「不足」）。2 段以上なら<b>底上げ</b>（T を使わずに井戸の両隣を 2 段上げる）の番です。🎯 が ON のとき: <b>黄色の枠</b>＝おすすめ、<b>点線</b>＝2 つ目の案、<b>水色</b>＝T-Spin ダブルに足りないマス、<b>赤</b>＝崩れた場所。おすすめは井戸の両隣だけに出ます（反対側の積み方は自由）。技の形は「テンプレ集 → LST の技」で練習できます。<span id="lst-key-battle">R＝最初から／U＝1 手戻す。</span></p>
           </div>
         </div>
 

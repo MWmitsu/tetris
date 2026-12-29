@@ -521,6 +521,34 @@
        形が表に無いとき … 総当たりで確実なものだけ:
              "slot" T の穴が完成する / "roof"・"level" あと 1 手で完成する（near: true）/
              "fill" 外側の列を埋める / "fix" 屋根の上を埋めて次の段差を防ぐ */
+  /* 表に無い形から、表の形（LST の形）になる置き方。真上から落とすだけ。反対側の 5 列にまたがってよい。
+     井戸の列に入れない・段を消さない・穴や段差を作らない置き方だけ。空の盤面の最初の土台もこれで出る。 */
+  function baseMoves(g, side, k, piece, ds) {
+    var out = [], i, j, d, g2, u, list, h2, ok, inU, sum, kk;
+    if (!MAP) buildMap();
+    for (i = 0; i < ds.length; i++) {
+      d = ds[i]; ok = true; inU = 0; sum = 0;
+      for (j = 0; j < d.cells.length; j++) {
+        if (d.cells[j][0] < 0 || d.cells[j][1] === k.W) { ok = false; break; }
+        kk = (side === "L") ? d.cells[j][1] : C - 1 - d.cells[j][1];
+        if (kk < 5) inU++;
+        sum += R - 1 - d.cells[j][0];
+      }
+      if (!ok || !inU) continue;
+      g2 = E.cloneGrid(g); E.lock(g2, piece, d.rot, d.px, d.py);
+      if (E.clearLines(g2).cleared) continue;
+      u = unitSig(g2, side); list = MAP[u.sig];
+      if (!list) continue;
+      for (ok = false, j = 0; j < list.length; j++) if (u.c >= list[j].minC) { ok = true; break; }
+      if (!ok) continue;
+      h2 = health(g2, side, { noTuck: true });
+      if (badCount(h2) || h2.pockets.length || h2.stuck.length) continue;
+      out.push({ kind: "base", cells: d.cells, rot: d.rot, px: d.px, py: d.py, score: 60 - sum });
+    }
+    out.sort(function (x, y) { return y.score - x.score; });
+    return out;
+  }
+
   function advise(g, side, piece, opt) {
     var k = cols(side), max = (opt && opt.max) || 2, out = [], unit = {}, nx = ["L", "J", "S", "Z", "O", "I"], base = { slot: 300, fix: 250, roof: 120, fill: 120, level: 100 };
     var i, ds, d, g2, h0, h2, s0, s2, ag0, ag2, at0, at2, p0, p2, sur, kind, score, ie, py, ev, sl, m0, m2, q, near, isSlot, tb, minP = -1;
@@ -579,6 +607,7 @@
     }
     // T-Spin ダブルのあと次の T の段が高くなる置き方: 余りが 2 段以上なら歓迎、そうでなければ避ける
     for (i = 0; i < out.length; i++) if (out[i].nextT >= 0) out[i].score += (sur >= 2 ? 8 : -8) * (out[i].nextT - minP);
+    if (!out.length) return baseMoves(g, side, k, piece, ds).slice(0, max);   // 候補が無い: 表の形になる置き方（土台）
     out.sort(function (x, y) { return y.score - x.score; });
     // ひさしの下の空きがある盤面では、横の入口をふさいで穴にしてしまう置き方を除く（滑り込みまで調べる重い判定なので上位だけ）
     if (h0.pockets.length) {
@@ -796,7 +825,18 @@
         if (!n) fails.push("recipe " + s + " " + nm + " no move");
       });
     });
-    return { ok: !fails.length, cases: cases, fails: fails, table: table, tech: tech, bad: bad, advise: adv, recipe: rcp };
+    // ---- 土台: 空の盤面から、I を置くと表の形になり、続けて表から手が出ること（左右とも） ----
+    var bs = { moves: 0 };
+    ["L", "R"].forEach(function (s) {
+      var g0 = E.emptyGrid(), m = advise(g0, s, "I", { max: 2 }), n = 0;
+      cases++;
+      if (!m.length || m[0].kind !== "base") { fails.push("base " + s + " no move on the empty board"); return; }
+      E.lock(g0, "I", m[0].rot, m[0].px, m[0].py);
+      E.ORDER.forEach(function (p) { if (p !== "T") n += advise(g0, s, p, { max: 9 }).filter(function (x) { return x.table; }).length; });
+      bs.moves += n;
+      if (!n) fails.push("base " + s + " no table move after the base");
+    });
+    return { ok: !fails.length, cases: cases, fails: fails, table: table, tech: tech, bad: bad, advise: adv, recipe: rcp, base: bs };
   }
 
   window.TT_LSTRULE = {
