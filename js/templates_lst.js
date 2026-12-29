@@ -40,8 +40,8 @@
   ];
   // id → [まとまり, 説明]
   var TEXT = {
-    lsjz_b_roofL_left: ["lsjz", "L・J の番: L（壁側）か J（内側）のどちらかを屋根に → T → 残りを反対へ"],
-    lsjz_a_roofS_left: ["lsjz", "S・Z の番: S（壁側）か Z（内側）のどちらかを屋根に → T → 残りを反対へ"],
+    lsjz_b_roofL_left: ["lsjz", "L・J の番: L（壁側）か J（内側）のどちらかを屋根に → T → 残りを井戸の向かいへ"],
+    lsjz_a_roofS_left: ["lsjz", "S・Z の番: S（壁側）か Z（内側）のどちらかを屋根に → T → 残りを井戸の向かいへ"],
     L2_fig10_S_tate_Z: ["roof", "S を縦に置き、その上に Z を載せて屋根にする（壁側は L）"],
     L2_fig11_J_tate_roof: ["roof", "壁側に S、J を縦にして屋根"],
     L3_fig12_J_yoko_roof: ["roof", "壁側が S の番: J を横にして 1 段の屋根"],
@@ -98,7 +98,7 @@
           comment: text + "（出典: " + SITE[t.src] + "）", src: TECH.src[t.src] });
       });
       if (!forms.length) return;
-      out.push({ id: "lst_tech_" + gr[0] + "_" + side, title: "LST の技（" + (side === "L" ? "左" : "右") + "）" + gr[1],
+      out.push({ id: "lst_tech_" + gr[0] + "_" + side, title: "LST の技（" + (side === "L" ? "左" : "右") + "）" + (side === "R" ? swap(gr[1]) : gr[1]),   // 右版は見出しの L・J・S・Z も入れ替える
         source: TECH.src.S, sources: [TECH.src.S, TECH.src.F, TECH.src.N], category: "LST積み", total: forms.length, forms: forms });
     });
   });

@@ -1420,8 +1420,11 @@
     }
     if (G.mode !== "lst" || lstIsBattle()) pushHistory(); // LST積み（レベル1〜3）は「戻す」を使わないので履歴を残さない
     const cur = G.active.piece;
+    let synced = false;
     if (G.hold == null) {
       G.hold = cur;
+      // 実戦: 直前の ✓／✗ を先に消す（次のミノを出すときに判定と案内を作るので、あとでもう 1 回作らずに済む）
+      if (lstIsBattle()) { G.lst = Object.assign({}, G.lst, { fb: null }); synced = true; }
       spawnFromQueue();      // ネクストから次を出す（canHold=true に戻る）
     } else {
       const swap = G.hold; G.hold = cur;
@@ -1432,7 +1435,11 @@
     G.canHold = false;       // 次に固定するまでホールド不可
     sfx("hold");
     // LST積み: 入れ替えで出たミノに、置く場所の表示とヒントを合わせる（直前の ✓／✗ は消す）
-    if (G.mode === "lst") { if (G.lst) G.lst = Object.assign({}, G.lst, { fb: null }); lstSyncTarget(); }
+    if (G.mode === "lst") {
+      // 実戦で空のホールドへ入れたときは、盤面の判定は済んでいる。文だけ作り直す（「ホールドへ」→「もうホールドできない」）
+      if (synced && lstIsBattle() && !G.over) lstBattleHint();
+      else { if (G.lst) G.lst = Object.assign({}, G.lst, { fb: null }); lstSyncTarget(); }
+    }
     render();
   }
 
@@ -4699,7 +4706,11 @@
       if (!LSTB.best && !liveB) return;
       if (!window.confirm("LST 実戦の記録（最高連続）を消します。" + (liveB ? "いまの連続も 0 に戻ります。" : "") + "よろしいですか？")) return;
       LSTB.best = 0;
-      if (G.mode === "lst" && G.lst && G.lst.battle) G.lst = Object.assign({}, G.lst, { streak: 0 });
+      if (G.mode === "lst" && G.lst && G.lst.battle) {
+        G.lst = Object.assign({}, G.lst, { streak: 0 });
+        // 履歴の写しの連続も 0 にする（残すと「戻す」で連続が復活し、消す前の分が最高記録として保存し直される）
+        G.history.forEach(function (s) { if (s.lst) s.lst = Object.assign({}, s.lst, { streak: 0 }); });
+      }
       lstbSave();
       if (G.mode === "lst" && G.lst) lstStatus(); else lstPanelRefresh();
       return;
@@ -4760,8 +4771,8 @@
       } else {
         const had = L.streak;
         L.streak = 0; L.waste++;
-        const what = (spin === "full" || spin === "mini")
-          ? G.lastClearLabel + "（ダブルではない）"
+        const what = spin === "mini" ? G.lastClearLabel + (cleared === 2 ? "（Mini は数えません）" : "")
+          : spin === "full" ? G.lastClearLabel + (cleared ? "" : "（段消しなし）")
           : "回転入れなし" + (cleared ? "（" + G.lastClearLabel + "）" : "");
         fb = { text: "✗ T の無駄: " + what + "。" + (had ? "連続 " + had + " で終了。" : ""), bad: true };
         sfx("wrong");
@@ -4778,7 +4789,7 @@
     if (!LSTR) return;
     const side = LSTS.side, a = G.active;
     const h = LSTR.health(G.grid, side);
-    const B = { level: h.level, why: "", sur: LSTR.surplus(G.grid, side), adv: [], slot: null, use: [], fresh: false };
+    const B = { level: h.level, why: "", sur: LSTR.surplus(G.grid, side), adv: [], slot: null, use: [], baseBy: [], keep: 0, fresh: false };
     if (h.level === "broken") {
       const lost = h.stuck.filter(function (s) { return s.lift < 0; });
       B.why = h.wellBlocked.length ? "井戸の列にマスが入りました"
@@ -4808,18 +4819,26 @@
         B.adv = LSTR.advise(G.grid, side, a.piece, opt);
         if (B.adv[0]) G.targetCells = B.adv[0].cells;
         if (B.adv[1]) G.lstAlt = B.adv[1].cells;
-        // T-Spin ダブルに足りないマス（T の穴があるとき）。無いときは、反対側で次の T の段までに空いているマス
-        const need = (B.slot && B.slot.lines < 2) ? B.slot.missing : (!B.slot ? LSTR.fillNeed(G.grid, side) : []);
-        if (need.length && need.length <= 15) G.lstFill = need;
         // いまのミノに井戸側の置き場所が無いとき: どのミノなら置けるか（ホールドの使いどころが分かるように）
+        const keep = {};
         if (!B.adv.length) {
+          const fcol = {};
+          for (let kk = 5; kk < 10; kk++) fcol[LSTD.col(side, kk)] = 1;
           opt.max = 1;
           E.ORDER.forEach(function (p) {
             if (p === "T" || p === a.piece) return;
             const m = LSTR.advise(G.grid, side, p, opt)[0];
-            if (m && m.kind !== "pre" && m.kind !== "fill" && m.kind !== "fix") B.use.push(p);
+            if (!m || m.kind === "pre" || m.kind === "fill" || m.kind === "fix") return;
+            // 土台は反対側の列にまたがって置く。その列を先にふさぐと土台を置けなくなるので、空けておく列として覚える
+            let over = 0;
+            if (m.kind === "base") m.cells.forEach(function (c) { if (fcol[c[1]]) { over++; if (!keep[c[1]]) { keep[c[1]] = 1; B.keep++; } } });
+            (over ? B.baseBy : B.use).push(p);
           });
         }
+        // T-Spin ダブルに足りないマス（T の穴があるとき）。無いときは、反対側で次の T の段までに空いているマス（土台用に空ける列は除く）
+        const need = ((B.slot && B.slot.lines < 2) ? B.slot.missing : (!B.slot ? LSTR.fillNeed(G.grid, side) : []))
+          .filter(function (c) { return !keep[c[1]]; });
+        if (need.length && need.length <= 15) G.lstFill = need;
       }
     }
     G.lstB = B;
@@ -4829,13 +4848,14 @@
     slot: "T の穴が完成", roof: "屋根", side: "T の土台", up: "底上げ", pre: "屋根の先置き・上級",
     level: "あと 1 手で T の穴", fill: "外側の列を埋める", fix: "屋根の上を埋める", tetris: "テトリス", base: "LST の土台"
   };
-  // 文は「結果 ｜ 案内」の 2 つ。スマホ幅では 4 行（全角 80 字ほど）に収める。
+  // 文は「結果 ｜ 案内」の 2 つ。スマホ幅では 4 行（全角 80 字ほど）に収める（あふれたら補足を外す）。
   function lstBattleHint() {
     const L = G.lst; if (!L) return;
-    const B = G.lstB || { level: "ok", why: "", sur: 0, adv: [], slot: null, use: [], fresh: false }, a = G.active;
+    const B = G.lstB || { level: "ok", why: "", sur: 0, adv: [], slot: null, use: [], baseBy: [], keep: 0, fresh: false }, a = G.active;
     const rk = keyForAction("reset"), uk = keyForAction("undo");
     const tOk = !!(B.slot && B.slot.lines === 2);
     let body = "", bad = !!(L.fb && L.fb.bad);
+    const ex = [];   // 補足 [優先度, 文]。欄からあふれるとき（スマホ幅は 4 行で固定）は、数字の小さいものから外す
     if (!a) {
       if (G.over) { body = "積み上がりました（連続 " + L.streak + "）。" + (rk || "「リセット」") + " で最初から。"; bad = true; }
     } else if (B.level === "broken") {
@@ -4850,22 +4870,38 @@
           body = "【T】縦（出っ張りを" + (B.slot.entry.rot === 3 ? "左" : "右") + "）で ↓ を底まで → " + (B.slot.entry.dir < 0 ? "左" : "右") + "回転 → ドロップ。";
         } else {
           body = B.slot ? "【T】段がまだそろいません（水色のマス）。" : "【T】T の穴がまだありません。";
-          body += (G.canHold && G.hold !== "T") ? "ホールドへ。" : "ホールドできないので反対側へ（連続は切れます）。";
+          if (G.canHold && G.hold !== "T") body += "ホールドへ。";
+          else { body += "ホールド不可: 反対側へ。"; ex.push([6, "連続は切れます。"]); }
         }
       } else if (B.adv.length) {
         const m = B.adv[0];
-        body = "【" + a.piece + "】" + (m.kind === "tetris" ? "井戸へ縦に → テトリス。" : "黄色の枠へ（" + (LSTB_KIND[m.kind] || "おすすめ") + "）。") +
-          (B.adv[1] ? "点線でも可。" : "");
+        body = "【" + a.piece + "】" + (m.kind === "tetris" ? "井戸へ縦に → テトリス。" : "黄色の枠へ（" + (LSTB_KIND[m.kind] || "おすすめ") + "）。");
+        if (B.adv[1]) ex.push([1, "点線でも可。"]);
       } else {
-        body = "【" + a.piece + "】反対側の 5 列へ。" + (B.use.length ? "井戸側は " + B.use.join("・") + " の番。" : "") +
-          (G.lstFill ? "水色＝T に足りないマス。" : "");
+        // 井戸側に、いまのミノの置き場所の案が無い
+        if (B.keep) body = "【" + a.piece + "】反対側へ。井戸寄り " + B.keep + " 列は空ける（" + B.baseBy.join("・") + " の土台用）。";
+        else if (B.use.length || B.slot) body = "【" + a.piece + "】反対側の 5 列へ。";
+        else { body = "【" + a.piece + "】案なし: 井戸の両隣を 2 列ずつ平らに積むと土台を置けます。"; ex.push([5, "残りは反対側へ。"]); }
+        if (B.use.length) ex.push([4, "井戸側は " + B.use.join("・") + " の番。"]);
+        if (G.lstFill) ex.push([2, "水色＝T に足りないマス。"]);
       }
-      if (B.level === "warn") body += " ⚠ " + B.why + "。";
-      else if (B.sur >= 2 && !(B.adv[0] && B.adv[0].kind === "up")) body += " 余り " + B.sur + " 段（底上げしたい）。";
+      if (B.level === "warn") ex.push([9, " ⚠ " + B.why + "。"]);
+      else if (B.sur >= 2 && !(B.adv[0] && B.adv[0].kind === "up")) ex.push([3, " 余り " + B.sur + " 段（底上げしたい）。"]);
     } else if (B.level === "warn") body = "⚠ " + B.why + "。";
     // 案内 OFF で知らせることが無いとき: 欄を空にせず、表示の戻し方だけ書く
     if (a && !LSTS.guide && !body && !L.fb) { const gk = keyForAction("guide"); body = "置く場所の表示は OFF" + (gk ? "（" + gk + " で表示）" : "") + "。"; }
-    flashHint([L.fb ? L.fb.text : "", body].filter(Boolean).join(" ｜ "), bad);
+    const make = function () {
+      return [L.fb ? L.fb.text : "", body + ex.map(function (e) { return e[1]; }).join("")].filter(Boolean).join(" ｜ ");
+    };
+    flashHint(make(), bad);
+    // スマホ幅では欄の高さが 4 行で固定。あふれるときは、優先度の低い補足から順に外す（結果と ⚠ は残す）
+    while (hintBox.scrollHeight > hintBox.clientHeight + 1) {
+      let lo = -1;
+      ex.forEach(function (e, i) { if (e[0] < 9 && (lo < 0 || e[0] < ex[lo][0])) lo = i; });
+      if (lo < 0) break;
+      ex.splice(lo, 1);
+      hintBox.textContent = make();
+    }
   }
   function lstSetStart(v) {
     if (v !== "form" && v !== "empty") return;
@@ -4911,6 +4947,12 @@
       G.active = { piece: a.piece, rot: rot, px: px, py: 0 }; G.lastRotation = false;
       hardDrop(); return true;
     },
+    // 実戦: いまのミノを好きな向き・位置に置いてから、実際の回転関数・ドロップ関数を呼ぶ（蹴りで入る形の確認用）
+    setActive: function (rot, px, py) {
+      const a = G.active; if (!a || E.collide(G.grid, a.piece, rot, px, py)) return false;
+      G.active = { piece: a.piece, rot: rot, px: px, py: py }; G.lastRotation = false; return true;
+    },
+    rotate: function (dir) { return tryRotate(dir); }, drop: function () { hardDrop(); },
     advise: function () { return (G.active && LSTR) ? LSTR.advise(G.grid, LSTS.side, G.active.piece, { max: 2, next: G.queue.slice(0, 5), hold: G.hold }) : []; },
     // 実戦: 盤面を文字の行（上から。X＝マス）で置き換える。いまのミノ・ネクスト・記録はそのまま
     setGrid: function (rows, piece) {

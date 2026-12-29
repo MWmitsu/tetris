@@ -134,9 +134,13 @@
   }
 
   // ひさしの下の空き（pend）を、1 個のミノの滑り込み・回転入れで穴を残さず埋められるか
-  function tuckSplit(g, side, k, pend, out) {
+  function tuckSplit(g, side, k, pend, out, tops) {
     var id = {}, n = 0, i, j, q, p, key, pi, sts, si, cells, hit, bad, g2, cl, h2, done = [], sizes = [];
     var goal = Math.max(solidH(g, k.A), solidH(g, k.B));   // 予定している T の段。滑り込みでこれを上げてしまうものは回復と数えない
+    // もとからある段差づまり（ひさしの下の空きを無視して測る）。滑り込みで段差が「悪くなる」ときだけ回復と数えない
+    //   （もとからある段差で落とすと、段差づまり＋ひさしの下の空きが重なっただけで「穴」になってしまう）
+    var base = { stuck: [], arms: out.arms.slice(), deadArms: [] }, lift0;
+    stepCheck(g, k, tops, base); lift0 = worstLift(base);
     for (i = 0; i < pend.length; i++) id[pend[i][0] * C + pend[i][1]] = -1;
     for (i = 0; i < pend.length; i++) {
       key = pend[i][0] * C + pend[i][1]; if (id[key] >= 0) continue;
@@ -160,7 +164,7 @@
         g2 = E.cloneGrid(g); E.lock(g2, E.ORDER[pi], sts[si][0], sts[si][1], sts[si][2]);
         cl = E.clearLines(g2);
         h2 = health(cl.grid, side, { noTuck: true });
-        if (h2.wellBlocked.length || h2.holes.length || h2.deadArms.length || h2.stuck.length) continue;
+        if (h2.wellBlocked.length || h2.holes.length || h2.deadArms.length || worstLift(h2) > lift0) continue;
         if (Math.max(solidH(cl.grid, k.A), solidH(cl.grid, k.B)) > goal) continue;
         if (h2.pockets.length <= pend.length - sizes[hit]) done[hit] = true;
       }
@@ -192,7 +196,7 @@
       }
     }
     if (pend.length) {
-      if (opt && opt.noTuck) out.pockets = pend; else tuckSplit(g, side, k, pend, out);
+      if (opt && opt.noTuck) out.pockets = pend; else tuckSplit(g, side, k, pend, out, tops);
     }
     if (!out.wellBlocked.length && !out.holes.length && !pend.length) stepCheck(g, k, tops, out);
     for (i = 0; i < out.stuck.length; i++) if (out.stuck[i].lift < 0) out.level = "broken";
@@ -428,7 +432,7 @@
   var MAP = null, MAP_ERR = [];
   // 手順表を実エンジンで 1 手ずつ進め、「形 → 次の手」の表を作る（最初に使うときに 1 回）
   function buildMap() {
-    var CB = 2, i, j, n, rc, g, st, hk, cells, key, u, ds, d, py, ev, rest;
+    var CB = 2, i, j, n, rc, g, st, hk, cells, key, u, ds, d, py, ev, rest, sl, ue, uc;
     MAP = {}; MAP_ERR = [];
     function abs(p) { return [R - 1 - p[0], p[1]]; }
     for (i = 0; i < RECIPES.length; i++) {
@@ -440,6 +444,9 @@
         if (st[0] === "T") {
           for (py = 0; py < R; py++) if (E.cellKey(E.absCells("T", 2, 1, py)) === key) break;
           ev = (py < R && !E.collide(g, "T", 2, 1, py)) ? lockEvent(g, { piece: "T", rot: 2, px: 1, py: py }, true, 0) : null;
+          // 回転入れで本当に入るか（縦で落として底で 1 回まわす）も確かめる
+          sl = tsdSlots(g, "L").filter(function (x) { return x.lines === 2 && E.cellKey(x.cells) === key; });
+          if (!sl.length) { MAP_ERR.push(rc.id + " #" + (j + 1) + " T entry"); break; }
           if (!ev || ev.event !== "tsd") { MAP_ERR.push(rc.id + " #" + (j + 1) + " T"); break; }
           g = ev.grid; continue;
         }
@@ -453,7 +460,11 @@
         E.lock(g, st[0], d.rot, d.px, d.py);
         if (E.clearLines(g).cleared) { MAP_ERR.push(rc.id + " #" + (j + 1) + " cleared"); break; }
       }
-      if (j === rc.steps.length && rc.to && unitSig(g, "L").sig !== unitSig(canon(rc.to, CB + rc.db), "L").sig) MAP_ERR.push(rc.id + " end");
+      if (j === rc.steps.length && rc.to) {
+        ue = unitSig(g, "L"); uc = unitSig(canon(rc.to, CB + rc.db), "L");
+        if (ue.sig !== uc.sig) MAP_ERR.push(rc.id + " end");
+        else if (ue.c !== uc.c) MAP_ERR.push(rc.id + " end rows " + ue.c + " != " + uc.c);   // db（井戸の段がいくつ増えるか）の書き間違い
+      }
     }
   }
   var ROLE = { roof: 290, side: 280, up: 320, pre: 100 };
@@ -612,7 +623,7 @@
     // ひさしの下の空きがある盤面では、横の入口をふさいで穴にしてしまう置き方を除く（滑り込みまで調べる重い判定なので上位だけ）
     if (h0.pockets.length) {
       ds = [];
-      for (i = 0; i < out.length && ds.length < max + 2; i++) {
+      for (i = 0; i < out.length && ds.length < max; i++) {
         g2 = E.cloneGrid(g); E.lock(g2, piece, out[i].rot, out[i].px, out[i].py);
         if (health(g2, side).level !== "broken") ds.push(out[i]);
       }
