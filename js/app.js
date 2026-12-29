@@ -4812,29 +4812,33 @@
       B.slot = slots[0];
     }
     if (a && LSTS.guide) {
+      const opt = { max: 2, next: G.queue.slice(0, 5), hold: G.hold, health: h };
+      const keep = {};
+      // ほかのミノを調べる: どのミノなら井戸側に置けるか（B.use。ホールドの使いどころが分かるように）。
+      //   T の穴がまだ無いあいだの「土台」は反対側の列にまたがって置く。その列を先にふさぐと土台を置けなくなるので、
+      //   空けておく列として覚える（B.keep＝列の数、B.baseBy＝土台になるミノ）。T の穴があるときは数えない（土台づくりではない）。
+      const scan = function () {
+        const fcol = {}, o1 = Object.assign({}, opt, { max: 1 });
+        for (let kk = 5; kk < 10; kk++) fcol[LSTD.col(side, kk)] = 1;
+        E.ORDER.forEach(function (p) {
+          if (p === "T" || p === a.piece) return;
+          const m = LSTR.advise(G.grid, side, p, o1)[0];
+          if (!m || m.kind === "pre" || m.kind === "fill" || m.kind === "fix") return;
+          let over = 0;
+          if (m.kind === "base" && !B.slot) m.cells.forEach(function (c) { if (fcol[c[1]]) { over++; if (!keep[c[1]]) { keep[c[1]] = 1; B.keep++; } } });
+          (over ? B.baseBy : B.use).push(p);
+        });
+      };
       if (a.piece === "T") {
         if (B.slot) { G.targetCells = B.slot.cells; if (B.slot.lines < 2) G.lstFill = B.slot.missing; }
+        // T の穴がまだ無い: T を反対側へ置くことになったときのために、土台用に空ける列を調べておく
+        else if (h.level !== "broken") scan();
       } else if (h.level !== "broken") {
-        const opt = { max: 2, next: G.queue.slice(0, 5), hold: G.hold, health: h };
         B.adv = LSTR.advise(G.grid, side, a.piece, opt);
         if (B.adv[0]) G.targetCells = B.adv[0].cells;
         if (B.adv[1]) G.lstAlt = B.adv[1].cells;
-        // いまのミノに井戸側の置き場所が無いとき: どのミノなら置けるか（ホールドの使いどころが分かるように）
-        const keep = {};
-        if (!B.adv.length) {
-          const fcol = {};
-          for (let kk = 5; kk < 10; kk++) fcol[LSTD.col(side, kk)] = 1;
-          opt.max = 1;
-          E.ORDER.forEach(function (p) {
-            if (p === "T" || p === a.piece) return;
-            const m = LSTR.advise(G.grid, side, p, opt)[0];
-            if (!m || m.kind === "pre" || m.kind === "fill" || m.kind === "fix") return;
-            // 土台は反対側の列にまたがって置く。その列を先にふさぐと土台を置けなくなるので、空けておく列として覚える
-            let over = 0;
-            if (m.kind === "base") m.cells.forEach(function (c) { if (fcol[c[1]]) { over++; if (!keep[c[1]]) { keep[c[1]] = 1; B.keep++; } } });
-            (over ? B.baseBy : B.use).push(p);
-          });
-        }
+        // いまのミノに井戸側の置き場所が無いときだけ、ほかのミノを調べる
+        if (!B.adv.length) scan();
         // T-Spin ダブルに足りないマス（T の穴があるとき）。無いときは、反対側で次の T の段までに空いているマス（土台用に空ける列は除く）
         const need = ((B.slot && B.slot.lines < 2) ? B.slot.missing : (!B.slot ? LSTR.fillNeed(G.grid, side) : []))
           .filter(function (c) { return !keep[c[1]]; });
@@ -4871,11 +4875,11 @@
         } else {
           body = B.slot ? "【T】段がまだそろいません（水色のマス）。" : "【T】T の穴がまだありません。";
           if (G.canHold && G.hold !== "T") body += "ホールドへ。";
-          else { body += "ホールド不可: 反対側へ。"; ex.push([6, "連続は切れます。"]); }
+          else { body += "ホールド不可: 反対側へ。" + (B.keep ? "井戸寄り " + B.keep + " 列は空ける。" : ""); ex.push([6, "連続は切れます。"]); }
         }
       } else if (B.adv.length) {
         const m = B.adv[0];
-        body = "【" + a.piece + "】" + (m.kind === "tetris" ? "井戸へ縦に → テトリス。" : "黄色の枠へ（" + (LSTB_KIND[m.kind] || "おすすめ") + "）。");
+        body = "【" + a.piece + "】" + (m.kind === "tetris" ? "井戸へ縦に → テトリス。" : "黄色の枠へ（" + ((m.kind === "base" && B.slot) ? "次の形の準備" : (LSTB_KIND[m.kind] || "おすすめ")) + "）。");
         if (B.adv[1]) ex.push([1, "点線でも可。"]);
       } else {
         // 井戸側に、いまのミノの置き場所の案が無い

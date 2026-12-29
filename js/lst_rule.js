@@ -824,6 +824,19 @@
       broken("roof two rows too high", g);
     });
 
+    // ---- 段差づまり＋ひさしの下の空き（左右とも）----
+    //   直せる段差（底上げ 1 段）に、滑り込みで埋まる空きが重なっただけなら「注意」。
+    //   直せない段差（何段上げてもそろわない）に空きが重なったら「崩れ」のまま。
+    [
+      ["step+pocket", "warn", ["___XX_____", "___X______", "X__XX_____", "XX_XXXXXXX", "XX_XXXXXXX", "XX_XXXXXXX"]],
+      ["dead step+pocket", "broken", ["____X_____", "____X_____", "____X__XX_", "____X___XX", "____XXXXXX", "X__XXXXXXX"]]
+    ].forEach(function (t) {
+      sides.forEach(function (s) {
+        var lv = health(gridFromRows(t[2], s), s).level;
+        cases++; chk(lv === t[1], "mix " + s + " " + t[0] + " level=" + lv);
+      });
+    });
+
     // ---- 手順表: 全手順を実エンジンで進められること、終わりの形が次の形と一致すること、左右とも表から手が出ること ----
     buildMap();
     MAP_ERR.forEach(function (e) { fails.push("recipe " + e); });
