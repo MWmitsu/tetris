@@ -138,7 +138,8 @@
     var id = {}, n = 0, i, j, q, p, key, pi, sts, si, cells, hit, bad, g2, cl, h2, done = [], sizes = [];
     var goal = Math.max(solidH(g, k.A), solidH(g, k.B));   // 予定している T の段。滑り込みでこれを上げてしまうものは回復と数えない
     // もとからある段差づまり（ひさしの下の空きを無視して測る）。滑り込みで段差が「悪くなる」ときだけ回復と数えない
-    //   （もとからある段差で落とすと、段差づまり＋ひさしの下の空きが重なっただけで「穴」になってしまう）
+    //   （もとからある段差で落とすと、段差づまり＋ひさしの下の空きが重なっただけで「穴」になってしまう）。
+    //   もとの段差が「何段上げてもそろわない」（99）ときは緩めない: 滑り込みのあとに段差が残らない置き方だけを回復と数える。
     var base = { stuck: [], arms: out.arms.slice(), deadArms: [] }, lift0;
     stepCheck(g, k, tops, base); lift0 = worstLift(base);
     for (i = 0; i < pend.length; i++) id[pend[i][0] * C + pend[i][1]] = -1;
@@ -164,7 +165,8 @@
         g2 = E.cloneGrid(g); E.lock(g2, E.ORDER[pi], sts[si][0], sts[si][1], sts[si][2]);
         cl = E.clearLines(g2);
         h2 = health(cl.grid, side, { noTuck: true });
-        if (h2.wellBlocked.length || h2.holes.length || h2.deadArms.length || worstLift(h2) > lift0) continue;
+        if (h2.wellBlocked.length || h2.holes.length || h2.deadArms.length) continue;
+        if (lift0 >= 99 ? h2.stuck.length : worstLift(h2) > lift0) continue;
         if (Math.max(solidH(cl.grid, k.A), solidH(cl.grid, k.B)) > goal) continue;
         if (h2.pockets.length <= pend.length - sizes[hit]) done[hit] = true;
       }
