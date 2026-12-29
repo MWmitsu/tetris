@@ -4826,7 +4826,7 @@
     lstBattleHint();
   }
   const LSTB_KIND = {
-    slot: "T の穴が完成", roof: "屋根", side: "次の T の土台", up: "底上げ", pre: "屋根の先置き・上級",
+    slot: "T の穴が完成", roof: "屋根", side: "T の土台", up: "底上げ", pre: "屋根の先置き・上級",
     level: "あと 1 手で T の穴", fill: "外側の列を埋める", fix: "屋根の上を埋める", tetris: "テトリス", base: "LST の土台"
   };
   // 文は「結果 ｜ 案内」の 2 つ。スマホ幅では 4 行（全角 80 字ほど）に収める。
@@ -4839,7 +4839,8 @@
     if (!a) {
       if (G.over) { body = "積み上がりました（連続 " + L.streak + "）。" + (rk || "「リセット」") + " で最初から。"; bad = true; }
     } else if (B.level === "broken") {
-      if (B.fresh) { body = "⚠ 崩れ: " + B.why + "（赤い枠）。" + (uk ? uk + "＝" : "「戻す」で") + "1 手戻す。"; bad = true; }
+      // 「戻す」の書き方はテンプレ練習のミスの知らせと同じ（↩ と、割当があればキー名）
+      if (B.fresh) { body = "⚠ 崩れ: " + B.why + "（赤い枠）。↩" + (uk ? "(" + uk + ")" : "") + " で 1 手戻せます。"; bad = true; }
       else body = "⚠ 崩れたまま: " + B.why + "（赤い枠）。";
       if (a.piece === "T" && tOk && LSTS.guide) body += "T の穴は使えます（黄色の枠）。";
     } else if (LSTS.guide) {
@@ -4862,6 +4863,8 @@
       if (B.level === "warn") body += " ⚠ " + B.why + "。";
       else if (B.sur >= 2 && !(B.adv[0] && B.adv[0].kind === "up")) body += " 余り " + B.sur + " 段（底上げしたい）。";
     } else if (B.level === "warn") body = "⚠ " + B.why + "。";
+    // 案内 OFF で知らせることが無いとき: 欄を空にせず、表示の戻し方だけ書く
+    if (a && !LSTS.guide && !body && !L.fb) { const gk = keyForAction("guide"); body = "置く場所の表示は OFF" + (gk ? "（" + gk + " で表示）" : "") + "。"; }
     flashHint([L.fb ? L.fb.text : "", body].filter(Boolean).join(" ｜ "), bad);
   }
   function lstSetStart(v) {
