@@ -371,7 +371,7 @@
   /* { ok, cases, fails, plays, table } を返す。
        表       … 状態の数と、反復計算が落ち着いていること
        反対側   … 置き方の一覧が、実エンジンで真上から落とした結果（空きを作らないもの）と一致（左右）
-       土台     … 判定器（lst_rule.js）の土台と一致
+       土台     … 判定器（lst_rule.js）の土台と一致。広げた置き方（clean）は、実エンジンで置いても崩れない
        通し     … 決まった配牌を案内どおりに置く（左右 × 始め方 2 種）。読みの次の形が本物の盤面と一致し、崩れない
        同じ答え … 覚え書きが空・細切れの計算・残りの種類の並べ替えでも答えが変わらない。左右を入れ替えると答えも左右が入れ替わる */
   function selfTest() {
@@ -379,7 +379,7 @@
     function eq(a, b, what) { cases++; if (JSON.stringify(a) !== JSON.stringify(b)) fails.push(what + ": " + JSON.stringify(a) + " / " + JSON.stringify(b)); }
     function flip(g) { return g.map(function (row) { return row.slice().reverse(); }); }
     function setOf(list) { return list.map(function (c) { return E.cellKey(c); }).sort(); }
-    var i, j, h, u, g, side, p;
+    var i, j, h, u, g, side, p, nFar = 0, nBase = 0, nClean = 0;
 
     buildV();
     eq([VST.states, VST.residual < .02], [9031, true], "table");
@@ -391,6 +391,7 @@
           var g2; if (d.cells.some(function (c) { return side === "R" ? c[1] > 4 : c[1] < 5; })) return false;
           g2 = E.cloneGrid(g); E.lock(g2, q, d.rot, d.px, d.py); return !!readH(side, g2);
         });
+        nFar += real1.length;
         eq(setOf(fPlaces(h, mir(side, q)).map(function (m) { return m.o.cells.map(function (c) { return [R - 1 - m.base - c[0], L.col(side, 5 + m.j + c[1])]; }); })), setOf(real1.map(function (d) { return d.cells; })), "far " + side + " " + q + " " + h.join());
       });
     }
@@ -401,9 +402,17 @@
       g = boardOf(u, h);
       SIX.forEach(function (q) {
         if (RU.sureMoves(g, "L", q, true).table) return;
+        baseMoves(u, h, q, uInfo(u), true).forEach(function (m) {
+          if (m.kind !== "clean") { nBase++; return; }
+          var g2 = E.cloneGrid(g); nClean++; cases++;
+          m.cells.forEach(function (c) { if (g2[c[0]][c[1]]) fails.push("clean overlaps " + u.join() + " " + q); g2[c[0]][c[1]] = "x"; });
+          if (RU.health(E.clearLines(g2).grid, "L").level === "broken") fails.push("clean breaks " + u.join() + " " + q + " " + h.join() + " " + E.cellKey(m.cells));
+        });
         eq(setOf(baseMoves(u, h, q, uInfo(u)).map(function (m) { return m.cells; })), setOf(RU.sureMoves(g, "L", q).moves.filter(function (m) { return RU.drops(g, q).length && readH("L", RU.lockEvent(g, { piece: q, rot: m.rot, px: m.px, py: m.py }, false, 0).grid); }).map(function (m) { return m.cells; })), "base " + u.join() + " " + q + " " + h.join());
       });
     }
+
+    if (nFar < 400 || nBase < 25 || nClean < 40) fails.push("too few placements compared " + [nFar, nBase, nClean].join("/"));   // 空どうしの比較で合格しないように
 
     ["L", "R"].forEach(function (s) {
       [true, false].forEach(function (form) {
@@ -441,7 +450,7 @@
     });
     g = boardOf([27, 27], [3, 3, 3, 3, 3]); g[R - 1][7] = null;
     eq(open({ side: "L", grid: g, cur: "O", next: [], hold: null, canHold: true, rest: [] }), null, "far hole");
-    return { ok: !fails.length, cases: cases, fails: fails, plays: plays, table: VST };
+    return { ok: !fails.length, cases: cases, fails: fails, compared: [nFar, nBase, nClean], plays: plays, table: VST };
   }
 
   window.TT_LSTPLAN = { open: open, run: run, trim: trim, W: W, selfTest: selfTest };
