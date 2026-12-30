@@ -4956,9 +4956,11 @@
       B.slot = slots[0];
     }
     if (a && LSTS.guide) {
-      // T の穴に 2 段そろっている T は「入れる」（入れると崩れるときだけ、先読みに任せる）。崩れているときは先読みしない
-      const ready = a.piece === "T" && B.slot && B.slot.lines === 2 &&
-        LSTR.health(LSTR.lockEvent(G.grid, { piece: "T", rot: 2, px: B.slot.entry.px, py: B.slot.py }, true, 0).grid, side).level !== "broken";
+      // T の穴に 2 段そろっている T は「入れる」。入れると崩れるとき（B.tBad）は勧めない。崩れているときは先読みしない
+      const tIn = a.piece === "T" && !!B.slot && B.slot.lines === 2;
+      B.tBad = tIn && h.level !== "broken" &&
+        LSTR.health(LSTR.lockEvent(G.grid, { piece: "T", rot: 2, px: B.slot.entry.px, py: B.slot.py }, true, 0).grid, side).level === "broken";
+      const ready = tIn && !B.tBad;
       if (LSTB.range !== "all" || ready || h.level === "broken" || !lstPlanStart(B, h)) lstBattleAdvise(B, h);
     }
     G.lstB = B;
@@ -4986,13 +4988,13 @@
     };
     if (a.piece === "T") {
       // 黄色の枠は「いまのミノの置き場所」。2 段そろうまでは入れないので枠を出さず、足りないマス（水色）だけ出す
-      if (B.slot && B.slot.lines === 2) G.targetCells = B.slot.cells;
+      if (B.slot && B.slot.lines === 2 && !B.tBad) G.targetCells = B.slot.cells;
       else {
         if (B.slot) G.lstFill = B.slot.missing;
         if (h.level !== "broken") {
           // T の穴がまだ無い: T を反対側へ置くことになったときのために、土台用に空ける列を調べておく
           if (!B.slot) scan();
-          if (G.canHold && G.hold !== "T") lstHoldCue(true);   // 文の「ホールドへ。」に合わせる
+          if (G.canHold && !lstHoldSpawn && G.hold !== "T") lstHoldCue(true);   // 文の「ホールドへ。」に合わせる（ホールドした直後に出たミノは、もうホールドできない）
         }
       }
     } else if (h.level !== "broken") {
@@ -5039,11 +5041,11 @@
           : "黄色の枠へ（" + (P.kind === "F" ? "反対側" + (B.fills ? "・T に足りない段" : "") : (P.kind === "base" && B.slot) ? "次の形の準備" : (LSTB_KIND[P.kind] || "おすすめ")) + "）。");
         if (P.kind === "waste" && L.streak) ex.push([6, "連続は切れます。"]);
       } else if (a.piece === "T") {
-        if (tOk) {
+        if (tOk && !B.tBad) {
           // 操作名で書く: ↓＝ソフトドロップ、ドロップ＝ハードドロップ（「落とす」だけだとドロップと読めてしまう）
           body = "【T】縦（出っ張りを" + (B.slot.entry.rot === 3 ? "左" : "右") + "）で ↓ を底まで → " + (B.slot.entry.dir < 0 ? "左" : "右") + "回転 → ドロップ。";
         } else {
-          body = B.slot ? "【T】段がまだそろいません（水色のマス）。" : "【T】T の穴がまだありません。";
+          body = B.tBad ? "【T】T の穴に入れると崩れます。" : B.slot ? "【T】段がまだそろいません（水色のマス）。" : "【T】T の穴がまだありません。";
           if (G.canHold && G.hold !== "T") body += "ホールドへ。";
           else { body += "ホールド不可: 反対側へ。" + (B.keep ? "井戸寄り " + B.keep + " 列は空ける。" : ""); ex.push([6, "連続は切れます。"]); }
         }

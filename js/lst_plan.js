@@ -7,6 +7,7 @@
        続きは 4 通り作り、どの続きでも損の少ない手を選ぶ。残りの種類は、配られたミノを数えれば分かる情報だけを使う（本当の並び順は見ない）。
      - 井戸側の手は、手順表の手とテトリス（TT_LSTRULE.sureMoves）、それに土台（表に無い形から表の形になる置き方）だけ。
        反対側は穴を作らない置き方だけ。それで案が無いときだけ、井戸側も「穴も直せない段差も作らない置き方」まで広げて読み直す。
+       （ひさしの下の空きがすでに残っている形では、広げるのは最初の 1 手だけ。続きまで広げると計算が長くなりすぎる）
      - 反対側の形の良さは「この先どれだけ穴なしで置き続けられるか」を反復計算した表（起動時でなく、最初に使うときに 1 回だけ作る）。
      - 計算はすべて左端で積む向きで行い、右端のときは左右を入れ替えて使う。
 
@@ -184,7 +185,7 @@
     return a.table ? a.list : baseMoves(u, h, piece, x);
   }
   // 土台: 表に無い形から表の形になる置き方。反対側の列にまたがってよい（TT_LSTRULE の土台と同じ条件。selfTest で突き合わせる）
-  //   wide のときは、表の形にならなくても、穴・ひさしの下の空き・直せない段差を作らなければよい。
+  //   wide のときは、表の形にならなくても、穴・新しいひさしの下の空き・直せない段差を作らなければよい。
   function baseMoves(u, h, piece, x, wide) {
     var out = [], pr = PROF[piece], a, o, j, i, c, base, ok, u2, h2, y, cells;
     for (a = 0; a < pr.length; a++) {
@@ -210,8 +211,8 @@
         }
         if (u2.length > TOP) continue;
         y = uInfo(u2);
-        if (y.table && y.clean) out.push({ u: u2, h: h2, cleared: 0, kind: x.raise ? "up" : "base", cells: cells });
-        else if (wide && !y.broken && !y.pockets && y.lift < 99) out.push({ u: u2, h: h2, cleared: 0, kind: "clean", cells: cells });
+        if (y.table && y.clean) out.push({ u: u2, h: h2, cleared: 0, kind: x.raise ? "up" : x.table ? "clean" : "base", cells: cells });
+        else if (wide && !y.broken && y.pockets <= x.pockets && y.lift < 99) out.push({ u: u2, h: h2, cleared: 0, kind: "clean", cells: cells });
       }
     }
     return out;
@@ -244,7 +245,8 @@
   // 状態 s でミノ p を置く手をすべて出す（s は変えない）
   function expand(s, p, wide) {
     var x = uInfo(s.u), out = [], f, i, ms, m;
-    if (p === "T" && x.slot >= 0 && min5(s.h) >= x.slot + 2) {
+    // T の穴に 2 段そろっていれば「入れる」だけ。入れると崩れるときは、ほかの置き方（反対側）を出す
+    if (p === "T" && x.slot >= 0 && min5(s.h) >= x.slot + 2 && !uInfo(uTsd(s.u, x.slot)).broken) {
       return [{ u: uTsd(s.u, x.slot), h: s.h.map(function (v) { return v - 2; }), r: W.tsd, mv: { kind: "tsd" } }];
     }
     if (p !== "T") {
@@ -273,7 +275,7 @@
             if (s.hold) { if (s.hold === h2) break; p = s.hold; ni = s.i + 1; }
             else { if (s.i + 1 >= D) break; p = seq[s.i + 1]; ni = s.i + 2; }
           }
-          opts = expand(s, p, wide);
+          opts = expand(s, p, wide && (depth === 0 || !uInfo(s.u).pockets));
           for (j = 0; j < opts.length; j++) {
             e = opts[j]; if (e.u.length > TOP || max5(e.h) > TOP) continue;
             xi = uInfo(e.u); if (xi.broken) continue;

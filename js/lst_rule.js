@@ -440,12 +440,13 @@
   var MAP = null, MAP_ERR = [], MINB = {};   // MINB = 手順ごとの、始まりの形の下に要る段数
   /* 手順の各手の時点で「井戸だけ空いた段」（unitSig の c）がいくつあるか。始まりの形の下に base 段だけ残した盤面で
      手順を最後まで進める（T の手は -1）。T の足が床より下に出る・置けない・入らないときは null。
-     buildMap は、最後まで進める最小の base を探し、そのときの段数を「要る段数」（minC）にする。 */
-  function rowsAt(rc, CB, base) {
-    var g0 = canon(rc.from, CB), sh = unitSig(g0, "L").c - base;
+     from / j0 を渡すと、手順の途中（盤面 from・j0 手目）から先だけを進める。
+     buildMap は、最後まで進める最小の base を、手順ごと（MINB）と手ごと（minC）に探す。 */
+  function rowsAt(rc, CB, base, from, j0) {
+    var g0 = from || canon(rc.from, CB), sh = unitSig(g0, "L").c - base;
     var g = E.emptyGrid(), out = [], i, j, r, n, st, hk, key, ds, d, sl, ev;
     for (r = R - 1; r - sh >= 0; r--) g[r] = g0[r - sh].slice();
-    for (j = 0; j < rc.steps.length; j++) {
+    for (j = j0 || 0; j < rc.steps.length; j++) {
       st = rc.steps[j]; hk = st[1].split(" ").map(function (t) { var p = t.split(","); return [CB + (+p[0]) - sh, +p[1]]; });
       for (i = 0; i < hk.length; i++) if (hk[i][0] < 0) return null;
       key = E.cellKey(hk.map(function (p) { return [R - 1 - p[0], p[1]]; }));
@@ -489,11 +490,12 @@
         u = unitSig(g, "L"); ds = drops(g, st[0]); d = null;
         for (n = 0; n < ds.length; n++) if (E.cellKey(ds[n].cells) === key) { d = ds[n]; break; }
         if (!d) { MAP_ERR.push(rc.id + " #" + (j + 1) + " " + st[0] + " drop"); break; }
-        // minC: この手から先に「井戸だけ空いた段」が何段要るか。始まりの形からの段数を rowsAt で実エンジンから求める。
-        //   T の足が入るのに要るのは 1 段だけなので、T のあとに段が増えた分は数えない。
+        // minC: この手から先を最後まで進めるのに、いまの形の下に「井戸だけ空いた段」が何段要るか。rowsAt で実エンジンから求める。
+        //   形が何も無い（平らな）ときは 1 段のまま（0 にすると、空の盤面まで「表の形」になり、土台を案内しなくなる）。
         //   rest: この手のあとに要るミノ（T 以外）。底上げの 1 個目は、これがホールドとネクストにそろっているときだけ勧める。
         rest = []; for (n = j + 1; n < rc.steps.length; n++) if (rc.steps[n][0] !== "T") rest.push(rc.steps[n][0]);
-        (MAP[u.sig] = MAP[u.sig] || []).push({ piece: st[0], rel: hk.map(function (p) { return [p[0] - u.c, p[1]]; }), role: st[2], id: rc.id, rest: rest, minC: Math.min(1, mcs[j]) });
+        for (n = 0; n < u.c && !rowsAt(rc, CB, n, g, j); n++) { /* 足りる段数まで増やす */ }
+        (MAP[u.sig] = MAP[u.sig] || []).push({ piece: st[0], rel: hk.map(function (p) { return [p[0] - u.c, p[1]]; }), role: st[2], id: rc.id, rest: rest, minC: u.sig ? n : 1 });
         E.lock(g, st[0], d.rot, d.px, d.py);
         if (E.clearLines(g).cleared) { MAP_ERR.push(rc.id + " #" + (j + 1) + " cleared"); break; }
       }
@@ -926,6 +928,9 @@
           if (surplus(g, s) < 2 && m.length) fails.push("raise without surplus " + s + " " + roof + n + " " + m[0].kind);
         });
       });
+      // 壁だけ置いた P の形（井戸だけ空いた段は 3 段＋1）: テトリスのあとも屋根 → T と続けられる
+      var gp = gridFromRows(["X____XXXXX", "XX_X_XXXXX", "XX_XXXXXXX", "XX_XXXXXXX", "XX_XXXXXXX", "XX_XXXXXXX"], s), mp = advise(gp, s, "I", { max: 1 })[0]; cases++;
+      if (!mp || mp.kind !== "tetris") fails.push("tetris P wall " + s + " " + (mp ? mp.kind : "none"));
       // 入れられない T の腕と、別の場所のひさしの下の空き: 空きのほうを「穴」と取り違えない
       var hb = health(gridFromRows(["XX________", "X___XXXX__", "XX__XXX___", "XX_XXXXXXX", "XX_XXXXXXX", "XX_XXXXXXX"], s), s); cases++;
       if (hb.level !== "broken" || hb.holes.length || hb.deadArms.length !== 1 || hb.pockets.length !== 1) fails.push("dead arm + pocket " + s + " " + JSON.stringify([hb.level, hb.holes, hb.deadArms, hb.pockets]));
