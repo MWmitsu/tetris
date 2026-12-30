@@ -431,14 +431,42 @@
     for (r = R - 1 - c; r >= top; r--) { s = ""; for (i = 0; i < 5; i++) s += g[r][cs[i]] ? "X" : "_"; rows.push(s); }
     return { c: c, sig: rows.join("/") };
   }
-  var MAP = null, MAP_ERR = [];
+  var MAP = null, MAP_ERR = [], MINB = {};   // MINB = 手順ごとの、始まりの形の下に要る段数
+  /* 手順の各手の時点で「井戸だけ空いた段」（unitSig の c）がいくつあるか。始まりの形の下に base 段だけ残した盤面で
+     手順を最後まで進める（T の手は -1）。T の足が床より下に出る・置けない・入らないときは null。
+     buildMap は、最後まで進める最小の base を探し、そのときの段数を「要る段数」（minC）にする。 */
+  function rowsAt(rc, CB, base) {
+    var g0 = canon(rc.from, CB), sh = unitSig(g0, "L").c - base;
+    var g = E.emptyGrid(), out = [], i, j, r, n, st, hk, key, ds, d, sl, ev;
+    for (r = R - 1; r - sh >= 0; r--) g[r] = g0[r - sh].slice();
+    for (j = 0; j < rc.steps.length; j++) {
+      st = rc.steps[j]; hk = st[1].split(" ").map(function (t) { var p = t.split(","); return [CB + (+p[0]) - sh, +p[1]]; });
+      for (i = 0; i < hk.length; i++) if (hk[i][0] < 0) return null;
+      key = E.cellKey(hk.map(function (p) { return [R - 1 - p[0], p[1]]; }));
+      if (st[0] === "T") {
+        sl = tsdSlots(g, "L").filter(function (x) { return x.lines === 2 && E.cellKey(x.cells) === key; });
+        if (!sl.length) return null;
+        ev = lockEvent(g, { piece: "T", rot: 2, px: 1, py: sl[0].py }, true, 0);
+        if (ev.event !== "tsd") return null;
+        g = ev.grid; out.push(-1); continue;
+      }
+      out.push(unitSig(g, "L").c); ds = drops(g, st[0]); d = null;
+      for (n = 0; n < ds.length; n++) if (E.cellKey(ds[n].cells) === key) { d = ds[n]; break; }
+      if (!d) return null;
+      E.lock(g, st[0], d.rot, d.px, d.py);
+    }
+    return out;
+  }
   // 手順表を実エンジンで 1 手ずつ進め、「形 → 次の手」の表を作る（最初に使うときに 1 回）
   function buildMap() {
-    var CB = 2, i, j, n, rc, g, st, hk, cells, key, u, ds, d, py, ev, rest, sl, ue, uc;
+    var CB = 2, i, j, n, rc, g, st, hk, cells, key, u, ds, d, py, ev, rest, sl, ue, uc, mcs;
     MAP = {}; MAP_ERR = [];
     function abs(p) { return [R - 1 - p[0], p[1]]; }
     for (i = 0; i < RECIPES.length; i++) {
-      rc = RECIPES[i]; g = canon(rc.from, CB);
+      rc = RECIPES[i]; g = canon(rc.from, CB); mcs = null;
+      for (n = 0; n <= CB && !mcs; n++) mcs = rowsAt(rc, CB, n);
+      if (!mcs) { MAP_ERR.push(rc.id + " minC"); continue; }
+      MINB[rc.id] = n - 1;
       for (j = 0; j < rc.steps.length; j++) {
         st = rc.steps[j];
         hk = st[1].split(" ").map(function (t) { var p = t.split(","); return [CB + (+p[0]), +p[1]]; });
@@ -455,10 +483,10 @@
         u = unitSig(g, "L"); ds = drops(g, st[0]); d = null;
         for (n = 0; n < ds.length; n++) if (E.cellKey(ds[n].cells) === key) { d = ds[n]; break; }
         if (!d) { MAP_ERR.push(rc.id + " #" + (j + 1) + " " + st[0] + " drop"); break; }
-        // minC: T の足が入る段（井戸だけ空いた段）が、この形の下に何段要るか。表の Q・P は足の段を壁が作るので 0。
+        // minC: この手を打つ時点で「井戸だけ空いた段」が何段要るか（rowsAt で実エンジンから求める）。
         //   rest: この手のあとに要るミノ（T 以外）。底上げの 1 個目は、これがホールドとネクストにそろっているときだけ勧める。
         rest = []; for (n = j + 1; n < rc.steps.length; n++) if (rc.steps[n][0] !== "T") rest.push(rc.steps[n][0]);
-        (MAP[u.sig] = MAP[u.sig] || []).push({ piece: st[0], rel: hk.map(function (p) { return [p[0] - u.c, p[1]]; }), role: st[2], id: rc.id, rest: rest, minC: (rc.from === "A" || rc.from === "B") ? 1 : 0 });
+        (MAP[u.sig] = MAP[u.sig] || []).push({ piece: st[0], rel: hk.map(function (p) { return [p[0] - u.c, p[1]]; }), role: st[2], id: rc.id, rest: rest, minC: mcs[j] });
         E.lock(g, st[0], d.rot, d.px, d.py);
         if (E.clearLines(g).cleared) { MAP_ERR.push(rc.id + " #" + (j + 1) + " cleared"); break; }
       }
@@ -475,7 +503,7 @@
     if (!MAP) buildMap();
     var u = unitSig(g, side), list = MAP[u.sig], i;
     if (!list) return true;
-    for (i = 0; i < list.length; i++) if (u.c >= list[i].minC) return true;
+    for (i = 0; i < list.length; i++) if (list[i].role !== "up" && u.c >= list[i].minC) return true;   // 底上げは余りがあるときしか使えないので数えない
     return false;
   }
   /* 手順表から、いまの形・いまのミノで置ける手を出す。表に無い形なら null。
@@ -502,7 +530,7 @@
     for (i = 0; i < list.length; i++) {
       e = list[i];
       if (u.c < e.minC) continue;
-      ok = true;
+      if (e.role !== "up") ok = true;
       if (e.piece !== lp || (e.role === "up" && (sur < 2 || !have(e.rest)))) continue;
       cells = e.rel.map(abs); key = E.cellKey(cells);
       if (seen[key]) { if (ROLE[e.role] > ROLE[seen[key].role]) { seen[key].role = e.role; seen[key].id = e.id; } continue; }
@@ -514,7 +542,7 @@
       seen[key] = { role: e.role, id: e.id, cells: d.cells, rot: d.rot, px: d.px, py: d.py, done: unitMissing(g2, side, k) === 0 };
       out.push(seen[key]);
     }
-    if (!ok) return null;                                // T の足が入る段が無い: 表の形として扱わない
+    if (!ok && !out.length) return null;                 // T の足が入る段が無い: 表の形として扱わない
     for (i = 0; i < out.length; i++) {
       m = out[i];
       m.kind = m.role === "roof" ? (m.done ? "slot" : "roof") : m.role;
@@ -849,6 +877,25 @@
         E.ORDER.forEach(function (p) { if (p !== "T") n += advise(gg, s, p, { max: 9 }).filter(function (m) { return m.table; }).length; });
         cases++; rcp.moves += n;
         if (!n) fails.push("recipe " + s + " " + nm + " no move");
+      });
+    });
+    // ---- 手順表を、始まりの形の下に要るぎりぎりの段数で: 案内（advise）が最後まで表の手を出すこと（左右とも） ----
+    RECIPES.forEach(function (rc) {
+      ["L", "R"].forEach(function (s) {
+        var g0 = canon(rc.from, 2), sh = unitSig(g0, "L").c - MINB[rc.id], g = E.emptyGrid(), r, c, j, st, cells, key, m, sl;
+        for (r = R - 1; r - sh >= 0; r--) for (c = 0; c < C; c++) if (g0[r - sh][c]) g[r][L.col(s, c)] = "x";
+        for (j = 0; j < rc.steps.length; j++) {
+          st = rc.steps[j]; cases++;
+          cells = st[1].split(" ").map(function (t) { var p = t.split(","); return [R - 1 - (2 + (+p[0]) - sh), L.col(s, +p[1])]; }); key = E.cellKey(cells);
+          if (st[0] === "T") {
+            sl = tsdSlots(g, s).filter(function (x) { return x.lines === 2 && E.cellKey(x.cells) === key; })[0];
+            if (!sl) { fails.push("min rows " + s + " " + rc.id + " #" + (j + 1) + " T"); break; }
+            g = lockEvent(g, { piece: "T", rot: 2, px: cols(s).W - 1, py: sl.py }, true, 0).grid; continue;
+          }
+          m = advise(g, s, mirPiece(s, st[0]), { max: 9 }).filter(function (x) { return x.table && E.cellKey(x.cells) === key; })[0];
+          if (!m) { fails.push("min rows " + s + " " + rc.id + " #" + (j + 1) + " " + st[0] + " not advised"); break; }
+          E.lock(g, mirPiece(s, st[0]), m.rot, m.px, m.py);
+        }
       });
     });
     // ---- 土台: 空の盤面から、I を置くと表の形になり、続けて表から手が出ること（左右とも） ----
