@@ -135,7 +135,7 @@
 
   // ひさしの下の空き（pend）を、1 個のミノの滑り込み・回転入れで穴を残さず埋められるか
   function tuckSplit(g, side, k, pend, out, tops) {
-    var id = {}, n = 0, i, j, q, p, key, pi, sts, si, cells, hit, bad, g2, cl, h2, done = [], sizes = [];
+    var id = {}, n = 0, i, j, q, p, key, pi, sts, si, cells, hit, bad, g2, cl, h2, done = [], kept = [], sizes = [];
     var goal = Math.max(solidH(g, k.A), solidH(g, k.B));   // 予定している T の段。滑り込みでこれを上げてしまうものは回復と数えない
     // もとからある段差づまり（ひさしの下の空きを無視して測る）。滑り込みで段差が「悪くなる」ときだけ回復と数えない
     //   （もとからある段差で落とすと、段差づまり＋ひさしの下の空きが重なっただけで「穴」になってしまう）。
@@ -165,13 +165,19 @@
         g2 = E.cloneGrid(g); E.lock(g2, E.ORDER[pi], sts[si][0], sts[si][1], sts[si][2]);
         cl = E.clearLines(g2);
         h2 = health(cl.grid, side, { noTuck: true });
-        if (h2.wellBlocked.length || h2.holes.length || h2.deadArms.length) continue;
+        // もとから入れられない T の腕がある: その腕が残るだけなら、空きのほうは「埋められる」と数える（kept。原因を取り違えないため）
+        if (h2.wellBlocked.length || h2.holes.length || h2.deadArms.length > out.deadArms.length + base.deadArms.length) continue;
         if (lift0 >= 99 ? h2.stuck.length : worstLift(h2) > lift0) continue;
         if (Math.max(solidH(cl.grid, k.A), solidH(cl.grid, k.B)) > goal) continue;
-        if (h2.pockets.length <= pend.length - sizes[hit]) done[hit] = true;
+        if (h2.pockets.length <= pend.length - sizes[hit]) (h2.deadArms.length ? kept : done)[hit] = true;
       }
     }
-    for (i = 0; i < pend.length; i++) (done[id[pend[i][0] * C + pend[i][1]]] ? out.pockets : out.holes).push(pend[i]);
+    // どの滑り込みでも直らない腕は、入れられない腕として数える
+    if (base.deadArms.length && done.indexOf(true) < 0) { out.arms = base.arms; out.deadArms = out.deadArms.concat(base.deadArms); }
+    for (i = 0; i < pend.length; i++) {
+      j = id[pend[i][0] * C + pend[i][1]];
+      (done[j] || (kept[j] && out.deadArms.length) ? out.pockets : out.holes).push(pend[i]);
+    }
   }
 
   /* 形が保たれているか（ライン消去後の盤面で呼ぶ）。
@@ -483,10 +489,11 @@
         u = unitSig(g, "L"); ds = drops(g, st[0]); d = null;
         for (n = 0; n < ds.length; n++) if (E.cellKey(ds[n].cells) === key) { d = ds[n]; break; }
         if (!d) { MAP_ERR.push(rc.id + " #" + (j + 1) + " " + st[0] + " drop"); break; }
-        // minC: この手を打つ時点で「井戸だけ空いた段」が何段要るか（rowsAt で実エンジンから求める）。
+        // minC: この手から先に「井戸だけ空いた段」が何段要るか。始まりの形からの段数を rowsAt で実エンジンから求める。
+        //   T の足が入るのに要るのは 1 段だけなので、T のあとに段が増えた分は数えない。
         //   rest: この手のあとに要るミノ（T 以外）。底上げの 1 個目は、これがホールドとネクストにそろっているときだけ勧める。
         rest = []; for (n = j + 1; n < rc.steps.length; n++) if (rc.steps[n][0] !== "T") rest.push(rc.steps[n][0]);
-        (MAP[u.sig] = MAP[u.sig] || []).push({ piece: st[0], rel: hk.map(function (p) { return [p[0] - u.c, p[1]]; }), role: st[2], id: rc.id, rest: rest, minC: mcs[j] });
+        (MAP[u.sig] = MAP[u.sig] || []).push({ piece: st[0], rel: hk.map(function (p) { return [p[0] - u.c, p[1]]; }), role: st[2], id: rc.id, rest: rest, minC: Math.min(1, mcs[j]) });
         E.lock(g, st[0], d.rot, d.px, d.py);
         if (E.clearLines(g).cleared) { MAP_ERR.push(rc.id + " #" + (j + 1) + " cleared"); break; }
       }
@@ -503,8 +510,17 @@
     if (!MAP) buildMap();
     var u = unitSig(g, side), list = MAP[u.sig], i;
     if (!list) return true;
-    for (i = 0; i < list.length; i++) if (list[i].role !== "up" && u.c >= list[i].minC) return true;   // 底上げは余りがあるときしか使えないので数えない
+    // 底上げは余りがあるときしか使えないので数えない。ただし、表に底上げしか無い形は「あとは T を入れるだけ」の形（T は表に載せていない）
+    var last = raiseOnly(list);
+    for (i = 0; i < list.length; i++) if ((last || list[i].role !== "up") && u.c >= list[i].minC) return true;
     return false;
+  }
+  function raiseOnly(list) { return list.every(function (e) { return e.role === "up"; }); }
+  // 表に底上げの手しか無い形か（T の穴が完成していて、T を使わないなら底上げするしかない）
+  function upOnly(g, side) {
+    if (!MAP) buildMap();
+    var u = unitSig(g, side), list = MAP[u.sig];
+    return !!list && raiseOnly(list) && list.some(function (e) { return u.c >= e.minC; });
   }
   // 形が手順表にあり、続きの手に要る段数もそろっているか
   function onTable(g, side) {
@@ -630,6 +646,7 @@
     sur = surplus(g, side);
     tb = recipeMoves(g, side, piece, sur, opt && opt.next, opt && opt.hold);
     if (tb) return tb.slice(0, max);
+    if (upOnly(g, side)) return out;                     // 底上げの条件（余り 2 段以上・続きのミノが見えている）を満たさない: 勧めない
     // ---- 表に無い形: 総当たり ----
     unit[k.OA] = unit[k.A] = unit[k.B] = unit[k.OB] = 1;
     m0 = unitMissing(g, side, k); s0 = stage(g, k, h0, m0);
@@ -892,6 +909,27 @@
         if (!n) fails.push("recipe " + s + " " + nm + " no move");
       });
     });
+    // ---- T の穴が完成した A の形: 井戸だけ空いた段が 5 段以上なら I はテトリス、4 段ちょうどでは勧めない（T の足が入る段が無くなる） ----
+    ["L", "R"].forEach(function (s) {
+      ["S", "Z"].forEach(function (roof) {
+        [4, 5, 6, 7, 8].forEach(function (n) {
+          var g0 = canon("A", n), g = E.emptyGrid(), r, c, m, d = unitSig(g0, "L").c - n;
+          for (r = R - 1; r - d >= 0; r--) for (c = 0; c < C; c++) if (g0[r - d][c]) g[r][L.col(s, c)] = "x";
+          m = advise(g, s, mirPiece(s, roof), { max: 1 })[0]; cases++;
+          if (!m || m.kind !== "slot") { fails.push("tetris roof " + s + " " + roof + n); return; }
+          E.lock(g, mirPiece(s, roof), m.rot, m.px, m.py);
+          m = advise(g, s, "I", { max: 1 })[0];
+          if (!!(m && m.kind === "tetris") !== (n >= 5)) fails.push("tetris " + s + " " + roof + n + " " + (m ? m.kind : "none"));
+          // 余りが無いときは、底上げを「土台」の名前で勧めない
+          for (r = 0; r < R; r++) for (c = 5; c < C; c++) if (R - 1 - r > n + 1) g[r][L.col(s, c)] = null;
+          m = advise(g, s, mirPiece(s, roof), { max: 1 }); cases++;
+          if (surplus(g, s) < 2 && m.length) fails.push("raise without surplus " + s + " " + roof + n + " " + m[0].kind);
+        });
+      });
+      // 入れられない T の腕と、別の場所のひさしの下の空き: 空きのほうを「穴」と取り違えない
+      var hb = health(gridFromRows(["XX________", "X___XXXX__", "XX__XXX___", "XX_XXXXXXX", "XX_XXXXXXX", "XX_XXXXXXX"], s), s); cases++;
+      if (hb.level !== "broken" || hb.holes.length || hb.deadArms.length !== 1 || hb.pockets.length !== 1) fails.push("dead arm + pocket " + s + " " + JSON.stringify([hb.level, hb.holes, hb.deadArms, hb.pockets]));
+    });
     // ---- 手順表を、始まりの形の下に要るぎりぎりの段数で: 案内（advise）が最後まで表の手を出すこと（左右とも） ----
     RECIPES.forEach(function (rc) {
       ["L", "R"].forEach(function (s) {
@@ -927,6 +965,6 @@
 
   window.TT_LSTRULE = {
     health: health, afterTsd: afterTsd, tsdSlots: tsdSlots, recognize: recognize, surplus: surplus,
-    fillNeed: fillNeed, lockEvent: lockEvent, advise: advise, sureMoves: sureMoves, onTable: onTable, drops: drops, shape: unitSig, canon: canon, selfTest: selfTest
+    fillNeed: fillNeed, lockEvent: lockEvent, advise: advise, sureMoves: sureMoves, onTable: onTable, upOnly: upOnly, drops: drops, shape: unitSig, canon: canon, selfTest: selfTest
   };
 })();

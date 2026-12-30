@@ -6,7 +6,7 @@
      - いま・ホールド・ネクスト 5 個の先に、「1 巡の残りの種類」から作った続き 2 個を足して先読みする（ビームサーチ）。
        続きは 4 通り作り、どの続きでも損の少ない手を選ぶ。残りの種類は、配られたミノを数えれば分かる情報だけを使う（本当の並び順は見ない）。
      - 井戸側の手は、手順表の手とテトリス（TT_LSTRULE.sureMoves）、それに土台（表に無い形から表の形になる置き方）だけ。
-       反対側は穴を作らない置き方だけ。
+       反対側は穴を作らない置き方だけ。それで案が無いときだけ、井戸側も「穴も直せない段差も作らない置き方」まで広げて読み直す。
      - 反対側の形の良さは「この先どれだけ穴なしで置き続けられるか」を反復計算した表（起動時でなく、最初に使うときに 1 回だけ作る）。
      - 計算はすべて左端で積む向きで行い、右端のときは左右を入れ替えて使う。
 
@@ -16,13 +16,13 @@
 
    限界（知っておくこと）
      - 反対側の積み方に決まった型は無い。ここで出すのは「計算上、次のミノを置きやすい形」で、上級者の積み方と同じとは限らない。
-     - 反対側に空き（穴やひさし）がある盤面は扱わない（open が null を返す）。
+     - 反対側に空き（穴やひさし）がある盤面と、井戸側に反対側からしか届かない空きがある盤面は扱わない（open が null を返す）。
      - 真上から落とすだけの置き方しか使わない（T-Spin ダブルを除く）。
 
    使い方: job = TT_LSTPLAN.open({ side, grid, cur, next, hold, canHold, rest }); while (!TT_LSTPLAN.run(job, 6)) …; job.result
      result = { act: "place" | "hold" | "none", piece, cells, rot, px, py, kind }
        act "hold" のとき piece・cells は、ホールドのあとに出るミノとその置き場所。
-       kind: "tsd" T-Spin ダブル / "waste" T を反対側へ / "F" 反対側 / ほかは TT_LSTRULE.advise の kind と同じ */
+       kind: "tsd" T-Spin ダブル / "waste" T を反対側へ / "F" 反対側 / "clean" 井戸側の、穴を作らない置き方 / ほかは TT_LSTRULE.advise の kind と同じ */
 (function () {
   "use strict";
   var E = window.TT, L = window.TT_LST, RU = window.TT_LSTRULE;
@@ -38,9 +38,9 @@
        lift … 井戸の両隣の段差、pocket … ひさしの下の空き、slot / arm … T の穴ができている / 屋根だけある
        life0〜3 … 井戸側へ次に置けるミノが 0・1・2・3 種類以上のとき、high / highW … 高く積みすぎ、holdT … T をホールドしている */
   var W = {
-    K: 4, ext: 2, beam: 20, tsd: 41, tetris: 8.2, waste: -120, up: -3.5, pre: -4,
-    flat: 18.3, surHi: 2.13, surHiW: 3.7, surLoW: 2.95, lift: 13.1, pocket: 30, slot: 18.7, arm: 4,
-    life0: -80, life1: -18.4, life2: 5, life3: 9.1, high: 12.3, highW: 8.1, holdT: 8.4
+    K: 4, ext: 2, beam: 20, tsd: 42.9, tetris: 11.6, waste: -40, up: -3.3, pre: -6.2,
+    flat: 19.5, surHi: 2.25, surHiW: 4, surLoW: 2.87, lift: 11.9, pocket: 30, slot: 23.8, arm: 1.5,
+    life0: -80, life1: -17.3, life2: 5.3, life3: 11.6, high: 12.1, highW: 6.5, holdT: 6.6
   };
   var TOP = 18, REGRET = -60;   // 先読みで使う高さの上限（21 段目に届かないように）／ 1 通りの続きで付ける差の下限
 
@@ -164,12 +164,12 @@
     sl = RU.tsdSlots(g, "L").filter(function (s) { return s.lines === 2; });
     function solid(j) { for (var q = 0; q < u.length; q++) if (!(u[q] >> j & 1)) return q; return u.length; }
     u.forEach(function (row, q) { for (var j = 0; j < 5; j++) if (row >> j & 1) tops[j] = q + 1; });
-    return (UC[key] = { key: key, broken: hl.level === "broken", clean: hl.level === "ok", tops: tops, table: RU.onTable(g, "L"), lift: lift, pockets: hl.pockets.length, arms: hl.arms.length, t: Math.max(solid(1), solid(3)), top: u.length, slot: sl.length ? sl[0].h : -1 });
+    return (UC[key] = { key: key, broken: hl.level === "broken", clean: hl.level === "ok", tops: tops, table: RU.onTable(g, "L"), raise: RU.upOnly(g, "L"), lift: lift, pockets: hl.pockets.length, arms: hl.arms.length, t: Math.max(solid(1), solid(3)), top: u.length, slot: sl.length ? sl[0].h : -1 });
   }
   // T-Spin ダブルのあとの井戸側（消える 2 段を抜く）
   function uTsd(u, x) { var v = u.slice(0, x).concat(u.slice(x + 2)); while (v.length && !v[v.length - 1]) v.pop(); return v; }
   // 井戸側に置く手。{ u 置いたあと, h 反対側（変わるときだけ）, cleared, kind, cells（左端で積む向き） }
-  function uMoves(u, h, piece) {
+  function uMoves(u, h, piece, wide) {
     var mn = min5(h), x = uInfo(u), key, a, g, sm;
     // 反対側の高さで変わるのは「余りが 2 段以上か」（底上げの手）だけ。I はテトリスになるかも高さで変わる
     key = x.key + "|" + piece + "|" + (piece === "I" ? mn : mn - (x.t + 1) >= 2); a = AC[key];
@@ -180,10 +180,12 @@
         return { u: readU("L", ev.grid), h: null, cleared: ev.cleared, kind: m.kind, cells: m.cells };
       }) };
     }
+    if (wide) return a.list.concat(baseMoves(u, h, piece, x, true));
     return a.table ? a.list : baseMoves(u, h, piece, x);
   }
   // 土台: 表に無い形から表の形になる置き方。反対側の列にまたがってよい（TT_LSTRULE の土台と同じ条件。selfTest で突き合わせる）
-  function baseMoves(u, h, piece, x) {
+  //   wide のときは、表の形にならなくても、穴・ひさしの下の空き・直せない段差を作らなければよい。
+  function baseMoves(u, h, piece, x, wide) {
     var out = [], pr = PROF[piece], a, o, j, i, c, base, ok, u2, h2, y, cells;
     for (a = 0; a < pr.length; a++) {
       o = pr[a];
@@ -208,7 +210,8 @@
         }
         if (u2.length > TOP) continue;
         y = uInfo(u2);
-        if (y.table && y.clean) out.push({ u: u2, h: h2, cleared: 0, kind: "base", cells: cells });
+        if (y.table && y.clean) out.push({ u: u2, h: h2, cleared: 0, kind: x.raise ? "up" : "base", cells: cells });
+        else if (wide && !y.broken && !y.pockets && y.lift < 99) out.push({ u: u2, h: h2, cleared: 0, kind: "clean", cells: cells });
       }
     }
     return out;
@@ -239,13 +242,13 @@
     return v + (n < 0 ? 2 * W.life0 : n === 0 ? W.life0 : n === 1 ? W.life1 : n === 2 ? W.life2 : W.life3);
   }
   // 状態 s でミノ p を置く手をすべて出す（s は変えない）
-  function expand(s, p) {
+  function expand(s, p, wide) {
     var x = uInfo(s.u), out = [], f, i, ms, m;
     if (p === "T" && x.slot >= 0 && min5(s.h) >= x.slot + 2) {
       return [{ u: uTsd(s.u, x.slot), h: s.h.map(function (v) { return v - 2; }), r: W.tsd, mv: { kind: "tsd" } }];
     }
     if (p !== "T") {
-      ms = uMoves(s.u, s.h, p);
+      ms = uMoves(s.u, s.h, p, wide);
       for (i = 0; i < ms.length; i++) {
         m = ms[i];
         out.push({ u: m.u, h: m.h || (m.cleared ? s.h.map(function (v) { return v - m.cleared; }) : s.h), r: m.kind === "tetris" ? W.tetris : m.kind === "up" ? W.up : m.kind === "pre" ? W.pre : 0, mv: m });
@@ -256,7 +259,7 @@
     return out;
   }
   // 並び seq の先読み。最後まで残った状態を点の高い順に返す（それぞれ最初の手 first を持つ）
-  function search(u, h, seq, hold, canHold) {
+  function search(u, h, seq, hold, canHold, wide) {
     var beam = [{ u: u, h: h, hold: hold, i: 0, r: 0, first: null, sc: 0 }], D = seq.length, depth, nx, seen, b, s, ch, p, h2, ni, opts, j, e, xi, st, key;
     for (depth = 0; depth < D; depth++) {
       nx = []; seen = {};
@@ -270,7 +273,7 @@
             if (s.hold) { if (s.hold === h2) break; p = s.hold; ni = s.i + 1; }
             else { if (s.i + 1 >= D) break; p = seq[s.i + 1]; ni = s.i + 2; }
           }
-          opts = expand(s, p);
+          opts = expand(s, p, wide);
           for (j = 0; j < opts.length; j++) {
             e = opts[j]; if (e.u.length > TOP || max5(e.h) > TOP) continue;
             xi = uInfo(e.u); if (xi.broken) continue;
@@ -295,15 +298,16 @@
   function moveKey(f) { return f.act + f.piece + (f.mv.f ? "F" + f.mv.f.j + "," + f.mv.f.o.bot.join("") + f.mv.f.o.cnt.join("") : f.mv.cells ? E.cellKey(f.mv.cells) : f.mv.kind); }
 
   /* 先読みを始める。o = { side, grid, cur, next（見えている分）, hold, canHold, rest（いまの 1 巡で、まだ見えていない種類。順番は問わない） }
-     反対側に空きがあるときは null。 */
+     この読み方で表せない盤面（反対側に空きがある、井戸側に反対側からしか届かない空きがある）のときは null。 */
   function open(o) {
     var h = readH(o.side, o.grid), u, m, seq, hold, rest, rnd, k, x, job;
     if (!h) return null;
     if (!VT) buildV();
     if (memo > MEMO_MAX) trim();
     m = function (p) { return mir(o.side, p); };
-    u = readU(o.side, o.grid); seq = [o.cur].concat(o.next).map(m); hold = o.hold ? m(o.hold) : null; rest = (o.rest || []).map(m).sort();
-    job = { side: o.side, grid: o.grid, u: u, h: h, hold: hold, canHold: !!o.canHold, seqs: [], k: 0, n: 0, acc: {}, runs: 0, ms: 0, slice: 0, result: null };
+    u = readU(o.side, o.grid); if (uInfo(u).broken) return null;
+    seq = [o.cur].concat(o.next).map(m); hold = o.hold ? m(o.hold) : null; rest = (o.rest || []).map(m).sort();
+    job = { side: o.side, grid: o.grid, u: u, h: h, hold: hold, canHold: !!o.canHold, seqs: [], k: 0, n: 0, acc: {}, wide: false, runs: 0, ms: 0, slice: 0, result: null };
     rnd = rng(hash([u.join(), h.join(), seq.join(""), hold, job.canHold, rest.join("")].join("|")));
     for (k = 0; k < W.K; k++) {
       x = shuffle(rest, rnd);
@@ -318,9 +322,14 @@
     if (job.result) return true;
     limit = ms == null ? Infinity : t0 + ms; fresh = 0; job.runs++;
     try {
-      while (job.k < job.seqs.length) {
+      for (;;) {
+        if (job.k >= job.seqs.length) {
+          job.result = choose(job);
+          if (job.result.act !== "none" || job.wide) break;
+          job.result = null; job.wide = true; job.k = k0 = 0; job.n = 0; job.acc = {};   // 案が無い: 井戸側の置き方を広げて読み直す
+        }
         if (job.k > k0 && now() > limit) throw CUT;
-        beam = search(job.u, job.h, job.seqs[job.k], job.hold, job.canHold); job.k++;
+        beam = search(job.u, job.h, job.seqs[job.k], job.hold, job.canHold, job.wide); job.k++;
         if (!beam.length) continue;
         job.n++; loc = {};
         // 最初の手ごとに、この続きでいちばん良い結果との差を足していく
@@ -330,7 +339,6 @@
           a.sum += Math.max(REGRET, beam[i].sc - beam[0].sc); a.n++;
         }
       }
-      job.result = choose(job);
     } catch (e) { if (e !== CUT) throw e; } finally { limit = Infinity; }   // 期限を残さない（run の外からの計算が途中で抜けないように）
     d = now() - t0; job.ms += d; if (d > job.slice) job.slice = d;
     return !!job.result;
@@ -427,6 +435,7 @@
           st.pieces++; if (ev.event === "tsd") st.tsd++;
           can = true; cur = next();
         }
+        if (st.pieces < 84 || !st.tsd) fails.push("play ended " + s + " " + st.end + " " + st.pieces);
         plays.push(st);
       });
     });
