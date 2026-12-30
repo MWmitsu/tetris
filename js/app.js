@@ -4442,6 +4442,8 @@
   // 別の画面（タブ）で更新された記録を取り込む。レベル・向き・ガイドは、進行中の練習を変えないよう今の値のまま。
   window.addEventListener("storage", function (e) {
     if (e.key === LSTB_KEY || e.key === null) { const b = lstbLoad(); b.start = LSTB.start; LSTB = b; } // 実戦の記録（始める形は今の値のまま）
+    if (e.key === LSTN_KEY || e.key === null) { lstNotes = lstNotesLoad(); lstNotesText = lstNotesMake(); } // 実戦のつまずき
+    if (e.key === LSTN_KEY) { if (G.mode === "lst" && appView === "game") lstPanelRefresh(); return; }
     if (e.key !== LST_KEY && e.key !== LSTB_KEY && e.key !== null) return;
     const o = lstLoad();
     o.level = LSTS.level; o.side = LSTS.side; o.guide = LSTS.guide;
@@ -4581,7 +4583,7 @@
     if (st && battle) {
       const L = (G.mode === "lst" && G.lst && G.lst.battle) ? G.lst : null;
       st.textContent = "実戦の最高連続（T-Spin ダブル）: " + LSTB.best +
-        (L ? "\nこの回: T-Spin ダブル " + L.tsd + " 回・テトリス " + L.tetris + " 回・T の無駄 " + L.waste + " 回" : "");
+        (L ? "\nこの回: T-Spin ダブル " + L.tsd + " 回・テトリス " + L.tetris + " 回・T の無駄 " + L.waste + " 回" : "") + lstNotesText;
       return;
     }
     if (st) {
@@ -4649,7 +4651,8 @@
     if (!LSTD) { flashHint("LST積みのデータを読み込めませんでした。ページを再読み込みしてください。", true); render(); return; }
     if (LSTS.level === 4) {
       if (!LSTR) { flashHint("LST 実戦のデータを読み込めませんでした。ページを再読み込みしてください。", true); render(); return; }
-      G.lst = { battle: true, fb: null, streak: 0, tsd: 0, tetris: 0, waste: 0, brokenAt: null };
+      G.lst = { battle: true, fb: null, streak: 0, tsd: 0, tetris: 0, waste: 0, brokenAt: null, last: null };
+      G.lstNoted = -1; // つまずきを数え終えた手数（「戻す」で巻き戻さないよう G.lst の外に置く）
       G.grid = lstBattleBoard();
       lstStatus();
       spawnFromQueue();
@@ -4703,9 +4706,10 @@
   function lstResetStats() {
     if (LSTS.level === 4) { // 実戦: 実戦の記録だけを消す（レベル 1〜3 の記録は残す）
       const liveB = !!(G.mode === "lst" && G.lst && G.lst.battle && G.lst.streak);
-      if (!LSTB.best && !liveB) return;
-      if (!window.confirm("LST 実戦の記録（最高連続）を消します。" + (liveB ? "いまの連続も 0 に戻ります。" : "") + "よろしいですか？")) return;
+      if (!LSTB.best && !liveB && !lstNotes.length) return;
+      if (!window.confirm("LST 実戦の記録（最高連続とつまずき）を消します。" + (liveB ? "いまの連続も 0 に戻ります。" : "") + "よろしいですか？")) return;
       LSTB.best = 0;
+      lstNotes = []; lstNotesSave(); // 数え終えた手数（G.lstNoted）は戻さない。戻すと、消した分が「戻す」で復活する
       if (G.mode === "lst" && G.lst && G.lst.battle) {
         G.lst = Object.assign({}, G.lst, { streak: 0 });
         // 履歴の写しの連続も 0 にする（残すと「戻す」で連続が復活し、消す前の分が最高記録として保存し直される）
@@ -4749,6 +4753,54 @@
   function lstbSave() {
     try { localStorage.setItem(LSTB_KEY, JSON.stringify({ v: 1, best: LSTB.best, start: LSTB.start })); } catch (e) {}
   }
+  // つまずきの記録（v87）: 連続が切れた・崩れた・積み上がった、の 3 場面だけを 1 件ずつ残す。原因は判定で言えるものだけ。
+  //   tt_lst_battle_log_v1 = {"v":1,"log":[[何巡目, そのときの連続, 原因, ミノ], …]}   古い順に最大 50 件。
+  //   原因が "over"（積み上がり）のときだけ、4 番目はミノでなく余りの段数。
+  //   tt_lst_battle_v1 に足さないのは、旧版の画面が保存すると、知らない項目が消えるため。
+  const LSTN_KEY = "tt_lst_battle_log_v1", LSTN_MAX = 50;
+  const LSTN_TEXT = {
+    tn: "T の穴が無かった", tl: "T の段が足りない", tk: "T を入れそこねた",
+    well: "井戸にマス", hu: "井戸側に穴", hf: "反対側に穴", arm: "T の穴が使えない", step: "井戸の両隣の段差", over: "積み上がり"
+  };
+  function lstNotesLoad() {
+    try {
+      const o = JSON.parse(localStorage.getItem(LSTN_KEY) || "null");
+      if (!o || !Array.isArray(o.log)) return [];
+      return o.log.filter(function (e) {
+        return Array.isArray(e) && Number.isInteger(e[0]) && e[0] >= 1 && Number.isInteger(e[1]) && e[1] >= 0 &&
+          typeof e[2] === "string" && Object.prototype.hasOwnProperty.call(LSTN_TEXT, e[2]) &&
+          (e[2] === "over" ? Number.isInteger(e[3]) : (typeof e[3] === "string" && /^[IJLOSTZ]$/.test(e[3])));
+      }).map(function (e) { return e.slice(0, 4); }).slice(-LSTN_MAX);
+    } catch (e) { return []; }
+  }
+  // パネルの文（出現のたびに呼ばれるので、記録が変わったときだけ作る）
+  function lstNotesMake() {
+    if (!lstNotes.length) return "";
+    const n = {};
+    lstNotes.forEach(function (e) { n[e[2]] = (n[e[2]] || 0) + 1; });
+    const top = Object.keys(n).sort(function (a, b) { return n[b] - n[a]; }).slice(0, 3); // 同数なら先に起きたほうが先
+    return "\n\nつまずき（最近 " + LSTN_MAX + " 件まで）\n" + top.map(function (c) { return LSTN_TEXT[c] + " " + n[c]; }).join("・") +
+      "\n最近:\n" + lstNotes.slice(-3).reverse().map(function (e) {
+        const x = e[2] !== "over" ? e[3] : (e[3] < 0 ? "不足 " + (-e[3]) : "余り " + e[3]) + " 段";
+        return e[0] + "巡目・連続 " + e[1] + "・" + LSTN_TEXT[e[2]] + "（" + x + "）";
+      }).join("\n");
+  }
+  let lstNotes = lstNotesLoad();
+  let lstNotesText = lstNotesMake();
+  function lstNotesSave() {
+    lstNotesText = lstNotesMake();
+    try { localStorage.setItem(LSTN_KEY, JSON.stringify({ v: 1, log: lstNotes })); } catch (e) {}
+  }
+  // 1 件残す。同じ局の同じ手数までは最初の 1 回だけ（「戻す」でやり直しても二重に数えない）。🎯 の ON/OFF とは関係なく残す。
+  function lstNote(code, streak, x) {
+    if (x == null || G.pieces <= G.lstNoted) return;
+    G.lstNoted = G.pieces;
+    try { localStorage.getItem(LSTN_KEY); lstNotes = lstNotesLoad(); } catch (e) {} // 別の画面が足した分を取り込んでから足す（保存が使えないときは手元の分に足す）
+    lstNotes.push([Math.max(1, Math.ceil((G.pieces + (G.hold ? 1 : 0)) / 7)), streak, code, x]); // 何巡目 = 固定した数＋ホールド（この手までに配られた数）から
+    lstNotes = lstNotes.slice(-LSTN_MAX);
+    lstNotesSave();
+    lstPanelRefresh();
+  }
   function lstIsBattle() { return G.mode === "lst" && !!G.lst && !!G.lst.battle; }
   // 始める形。"form" = LST の形（S・Z を使う段。1 巡目の全 5,040 順で、穴なし・T の無駄なしで置けることを確認した形）
   function lstBattleBoard() {
@@ -4761,16 +4813,18 @@
   }
   // ミノを固定した直後（段の消去のあと）に 1 回。連続・回数を数え、結果の文を作る。
   function lstBattleAfterLock(piece, spin, cleared) {
-    const L = Object.assign({}, G.lst);
-    let fb = null;
+    const L = Object.assign({}, G.lst, { last: piece });
+    let fb = null, note = null;
     if (piece === "T") {
       if (spin === "full" && cleared === 2) {
         L.streak++; L.tsd++;
         fb = { text: "✓ T-Spin ダブル！ 連続 " + L.streak };
         if (L.streak > LSTB.best) { LSTB.best = L.streak; lstbSave(); }
       } else {
-        const had = L.streak;
+        const had = L.streak, sl = G.lstB && G.lstB.slot; // slot = 固定する前の盤面にあった T の穴
         L.streak = 0; L.waste++;
+        // 崩れたあとの無駄は、崩れの結果なので数えない（最初の原因だけを残す）
+        if (had && L.brokenAt == null) note = [!sl ? "tn" : sl.lines < 2 ? "tl" : "tk", had];
         const what = spin === "mini" ? G.lastClearLabel + (cleared === 2 ? "（Mini は数えません）" : "")
           : spin === "full" ? G.lastClearLabel + (cleared ? "" : "（段消しなし）")
           : "回転入れなし" + (cleared ? "（" + G.lastClearLabel + "）" : "");
@@ -4782,6 +4836,7 @@
     } else if (cleared > 0) fb = { text: G.lastClearLabel };
     L.fb = fb;
     G.lst = L;
+    if (note) lstNote(note[0], note[1], piece);
   }
   // 判定（正常・注意・崩れ）と案内（置く場所の枠）を、いまの盤面といまのミノに合わせる。出現・ホールド・戻す・ガイド切替のたびに 1 回。
   function lstBattleSync() {
@@ -4804,7 +4859,13 @@
     }
     // 崩れた直後（そのミノを置いた直後）だけ「戻す」を案内する。brokenAt = 崩れに気づいたときの固定数（履歴と一緒に戻る）
     const at = (h.level === "broken") ? (G.lst.brokenAt == null ? G.pieces : G.lst.brokenAt) : null;
-    if (at !== (G.lst.brokenAt == null ? null : G.lst.brokenAt)) G.lst = Object.assign({}, G.lst, { brokenAt: at });
+    if (at !== (G.lst.brokenAt == null ? null : G.lst.brokenAt)) {
+      G.lst = Object.assign({}, G.lst, { brokenAt: at });
+      if (at != null) lstNote(h.wellBlocked.length ? "well"
+        : h.holes.length ? (h.holes.some(function (c) { return LSTD.col(side, c[1]) < 5; }) ? "hu" : "hf") // col は左右の読み替え（2 回で元に戻る）なので、列 → 壁からの番号にも使える
+        : h.deadArms.length ? "arm" : "step", G.lst.streak, G.lst.last);
+    }
+    if (G.over && at == null) lstNote("over", G.lst.streak, B.sur);
     B.fresh = (at != null && at === G.pieces);
     const slots = LSTR.tsdSlots(G.grid, side);
     if (slots.length) {
@@ -4927,6 +4988,7 @@
         // 実戦（レベル4）
         battle: !!(L && L.battle), tsd: L && L.tsd, tetris: L && L.tetris, waste: L && L.waste, best4: LSTB.best, start: LSTB.start,
         judge: G.lstB ? { level: G.lstB.level, why: G.lstB.why, sur: G.lstB.sur, adv: G.lstB.adv.map(function (m) { return m.kind; }), slot: G.lstB.slot ? G.lstB.slot.lines : null } : null,
+        notes: lstNotes.map(function (e) { return e.slice(); }), noted: G.lstNoted,
         alt: G.lstAlt, fill: G.lstFill, bad: G.lstBad, history: G.history.length, hint: hintBox.textContent, ta: taTime ? taTime.textContent : ""
       };
     },
