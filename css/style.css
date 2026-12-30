@@ -106,6 +106,9 @@ html { overflow-y: scroll; }
   font-size: 12px; color: var(--accent); margin-bottom: 8px; letter-spacing: .12em;
   font-weight: 800; text-transform: uppercase;
 }
+/* LST 実戦: 「いまのミノはホールドへ」の案内のときの強調（付け外しは app.js の lstHoldCue）。大きさは変えない（まわりが動かないように） */
+.panel.hold-now { border-color: #ffff50; box-shadow: 0 0 0 2px #ffff50, 0 0 14px rgba(255,255,80,.45); }
+.hold-now .panel-title { color: #ffff50; letter-spacing: 0; white-space: nowrap; }
 .panel-title.sub { margin-top: 12px; color: var(--accent2); text-transform: none; }
 #hold, #next { display: block; background: #0a0f2b; border: 1px solid var(--line); border-radius: 6px; margin: 0 auto; }
 

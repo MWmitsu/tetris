@@ -22,6 +22,7 @@ SRS（ぷよぷよテトリス2互換）準拠の**練習特化**テトリスWeb
 - `tp_solver.js` … テンプレ練習の「必要なミノだけ出す」ための解析（形 → 置く順）。`TT_TPSOLVE.selfTest()`
 - `lst_loop.js` … LST積み∞ の座標表と検算。`TT_LST.selfTest()`
 - `lst_rule.js` … LST 実戦（LST積み∞ のレベル 4）の判定器と案内: 盤面の健全さ・T の穴・余り・おすすめの置き場所・技の手順表。`TT_LSTRULE.selfTest()`
+- `lst_plan.js` … LST 実戦の先読み案内: 全部の列について「どこへ置く／ホールドへ」を 1 手だけ決める。`TT_LSTPLAN.selfTest()`
 - `lst_tech.js` … LST の技のカタログ（46 件。判定器の検算データと、テンプレ練習の「LST の技」の両方で使う）
 - `das_drill.js` … DAS練習の出題と判定（時刻を引数に取る純関数）。`TT_DASDRILL.selfTest()`
 - js ファイルを足したら、`index.html` の読込（`?v=NN`）と `sw.js` の `CORE` の両方に加える。

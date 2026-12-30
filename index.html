@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon-192.png" />
   <link rel="apple-touch-icon" href="icon-180.png" />
-  <link rel="stylesheet" href="css/style.css?v=86" />
+  <link rel="stylesheet" href="css/style.css?v=87" />
 </head>
 <body>
   <!-- ============ メニュー画面（最初に表示・モード選択） ============ -->
@@ -86,8 +86,8 @@
     <main class="game-main">
       <!-- 左: ホールド + スタッツ -->
       <aside class="side left">
-        <div class="panel">
-          <div class="panel-title">ホールド</div>
+        <div class="panel" id="hold-panel">
+          <div class="panel-title" id="hold-title">ホールド</div>
           <canvas id="hold" width="110" height="80"></canvas>
         </div>
         <div class="panel stats">
@@ -179,11 +179,17 @@
                 <option value="empty">空の盤面から</option>
               </select>
             </label>
+            <label class="fin-row tp-row" id="lst-range-row" style="display:none"><span>案内</span>
+              <select id="lst-range" class="tp-jump" aria-label="案内の範囲">
+                <option value="all">全部の列</option>
+                <option value="unit">井戸側の 5 列だけ</option>
+              </select>
+            </label>
             <label class="toggle"><input type="checkbox" id="lst-guide" checked> 🎯 置く場所を表示<span id="lst-key-guide">（G キー／Joy-Con 右スティック押し込みでも切替）</span></label>
             <div id="lst-stats" class="note tp-status">まだ記録がありません。</div>
             <button id="btn-lst-reset" class="ctrl-btn small">記録を消す</button>
             <p class="note" id="lst-note-loop"><b>壁 → 屋根 → T</b> の 3 個で 1 ラウンド。T は縦にして <b>↓ で穴の底まで下ろし</b>、<b>底で回してから</b>ドロップで確定すると T-Spin ダブルになり、次の形が残ります（回す前にドロップすると入りません。タッチ操作は ↓ を底まで続けて押します）。置く場所が違うと<b>固定されず</b>同じミノが出直します（連続数だけ 0 に戻る）。反対側の 5 列は自動で埋まり、T-Spin ダブル 8 回ごとに <b>I</b> が出ます（空いている列に縦で入れてテトリス）。<span id="lst-key-next">R＝最初から／N キー／Joy-Con ZR＝このラウンドを飛ばす。</span></p>
-            <p class="note" id="lst-note-battle" style="display:none"><b>本物の 7 種 1 巡</b>で、全部のミノを自分で積みます（置いたミノはすべて固定。ホールドは 1 ミノに 1 回）。井戸（1 列あける列）は端から 3 列目。井戸の両隣 2 列ずつで <b>T の穴</b>を作り、T は縦にして <b>↓ で穴の底まで下ろし、底で回してから</b>ドロップ。残りのミノは反対側の 5 列へ、穴を作らずに積みます。<b>連続</b>＝T-Spin ダブルを続けた回数（T をそれ以外で固定すると 0）。<b>余り</b>＝反対側が、次の T-Spin ダブルに要る高さより何段多いか（足りないときは「不足」）。2 段以上なら<b>底上げ</b>（T を使わずに井戸の両隣を 2 段上げる）の番です。<b>つまずき</b>＝連続が切れた・崩れた・積み上がったとき（戻しても残り、同じ手は 1 回だけ数えます）。🎯 が ON のとき: <b>黄色の枠</b>＝おすすめ、<b>点線</b>＝2 つ目の案、<b>水色</b>＝T-Spin ダブルに足りないマス。<b>赤</b>＝崩れた場所（🎯 が OFF でも出ます）。おすすめは井戸の両隣に出ます（反対側の積み方は自由。ただし空の盤面から始めるときの最初の土台は反対側の 2 列にまたがるので、案内が出ている間はその列を空けておきます）。技の形は「テンプレ練習 → LST の技」で 1 つずつ練習できます。<span id="lst-key-battle">R＝最初から／⌫ キー／Joy-Con − / ZL＝1 手戻す。</span></p>
+            <p class="note" id="lst-note-battle" style="display:none"><b>本物の 7 種 1 巡</b>で、全部のミノを自分で積みます（置いたミノはすべて固定。ホールドは 1 ミノに 1 回）。井戸（1 列あける列）は端から 3 列目。井戸の両隣 2 列ずつで <b>T の穴</b>を作り、T は縦にして <b>↓ で穴の底まで下ろし、底で回してから</b>ドロップ。残りのミノは反対側の 5 列へ、穴を作らずに積みます。<b>連続</b>＝T-Spin ダブルを続けた回数（T をそれ以外で固定すると 0）。<b>余り</b>＝反対側が、次の T-Spin ダブルに要る高さより何段多いか（足りないときは「不足」）。2 段以上なら<b>底上げ</b>（T を使わずに井戸の両隣を 2 段上げる）の番です。<b>つまずき</b>＝連続が切れた・崩れた・積み上がったとき（戻しても残り、同じ手は 1 回だけ数えます）。🎯 が ON のとき: <b>黄色の枠</b>＝いまのミノの置き場所。<b>ホールド欄が光る</b>＝いまのミノはホールドへ（<b>点線の枠</b>＝そのあとに出るミノの置き場所）。<b>水色</b>＝T-Spin ダブルに足りないマス。<b>赤</b>＝崩れた場所（🎯 が OFF でも出ます）。案内はネクスト 5 個と、1 巡の残りの種類から計算した一例です（反対側の積み方に決まった型はありません）。反対側を自分で考えたいときは、<b>案内</b>を「井戸側の 5 列だけ」にします。反対側に空きができたときも、案内は井戸側だけになります。技の形は「テンプレ練習 → LST の技」で 1 つずつ練習できます。<span id="lst-key-battle">R＝最初から／⌫ キー／Joy-Con − / ZL＝1 手戻す。</span></p>
           </div>
         </div>
 
@@ -322,23 +328,24 @@
   </div>
 
   <!-- ビルド不要・classic script（file:// でも動く） -->
-  <script src="js/engine.js?v=86"></script>
-  <script src="js/templates.js?v=86"></script>
-  <script src="js/catalog.js?v=86"></script>
-  <script src="js/catalog_data.js?v=86"></script>
-  <script src="js/fumen.js?v=86"></script>
-  <script src="js/honeycup.js?v=86"></script>
-  <script src="js/honeycup_patterns.js?v=86"></script>
-  <script src="js/templates_practice.js?v=86"></script>
-  <script src="js/templates_midgame.js?v=86"></script>
-  <script src="js/lst_tech.js?v=86"></script>
-  <script src="js/templates_lst.js?v=86"></script>
-  <script src="js/finesse.js?v=86"></script>
-  <script src="js/tp_solver.js?v=86"></script>
-  <script src="js/lst_loop.js?v=86"></script>
-  <script src="js/lst_rule.js?v=86"></script>
-  <script src="js/das_drill.js?v=86"></script>
-  <script src="js/app.js?v=86"></script>
+  <script src="js/engine.js?v=87"></script>
+  <script src="js/templates.js?v=87"></script>
+  <script src="js/catalog.js?v=87"></script>
+  <script src="js/catalog_data.js?v=87"></script>
+  <script src="js/fumen.js?v=87"></script>
+  <script src="js/honeycup.js?v=87"></script>
+  <script src="js/honeycup_patterns.js?v=87"></script>
+  <script src="js/templates_practice.js?v=87"></script>
+  <script src="js/templates_midgame.js?v=87"></script>
+  <script src="js/lst_tech.js?v=87"></script>
+  <script src="js/templates_lst.js?v=87"></script>
+  <script src="js/finesse.js?v=87"></script>
+  <script src="js/tp_solver.js?v=87"></script>
+  <script src="js/lst_loop.js?v=87"></script>
+  <script src="js/lst_rule.js?v=87"></script>
+  <script src="js/lst_plan.js?v=87"></script>
+  <script src="js/das_drill.js?v=87"></script>
+  <script src="js/app.js?v=87"></script>
 
   <!-- PWA: Service Worker 登録（http(s) のときだけ。file:// 直開きでは何もしない）
        方針: バージョンを上げたら手動リロード不要で自動更新する。
