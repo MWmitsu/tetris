@@ -506,6 +506,12 @@
     for (i = 0; i < list.length; i++) if (list[i].role !== "up" && u.c >= list[i].minC) return true;   // 底上げは余りがあるときしか使えないので数えない
     return false;
   }
+  // 形が手順表にあり、続きの手に要る段数もそろっているか
+  function onTable(g, side) {
+    if (!MAP) buildMap();
+    var u = unitSig(g, side);
+    return (MAP[u.sig] || []).some(function (e) { return u.c >= e.minC; });
+  }
   /* 手順表から、いまの形・いまのミノで置ける手を出す。表に無い形なら null。
      kind: "slot" 屋根（T の穴が完成）/ "roof" 屋根（外側の列がまだ）/ "side" 反対側・壁・底上げの続き / "up" 底上げ / "pre" 先置き */
   function recipeMoves(g, side, piece, sur, next, hold) {
@@ -565,8 +571,7 @@
   /* 表に無い形から、表の形（LST の形）になる置き方。真上から落とすだけ。反対側の 5 列にまたがってよい。
      井戸の列に入れない・段を消さない・穴や段差を作らない置き方だけ。空の盤面の最初の土台もこれで出る。 */
   function baseMoves(g, side, k, piece, ds) {
-    var out = [], i, j, d, g2, u, list, h2, ok, inU, sum, kk;
-    if (!MAP) buildMap();
+    var out = [], i, j, d, g2, h2, ok, inU, sum, kk;
     for (i = 0; i < ds.length; i++) {
       d = ds[i]; ok = true; inU = 0; sum = 0;
       for (j = 0; j < d.cells.length; j++) {
@@ -578,10 +583,7 @@
       if (!ok || !inU) continue;
       g2 = E.cloneGrid(g); E.lock(g2, piece, d.rot, d.px, d.py);
       if (E.clearLines(g2).cleared) continue;
-      u = unitSig(g2, side); list = MAP[u.sig];
-      if (!list) continue;
-      for (ok = false, j = 0; j < list.length; j++) if (u.c >= list[j].minC) { ok = true; break; }
-      if (!ok) continue;
+      if (!onTable(g2, side)) continue;
       h2 = health(g2, side, { noTuck: true });
       if (badCount(h2) || h2.pockets.length || h2.stuck.length) continue;
       out.push({ kind: "base", cells: d.cells, rot: d.rot, px: d.px, py: d.py, score: 60 - sum });
@@ -590,9 +592,31 @@
     return out;
   }
 
+  // I を井戸へ入れるとテトリスになり、そのあとも続けられるときの手。無ければ null。
+  function tetrisMove(g, side) {
+    var ie = L.spec(side, "Q", 0).iEntry, py, ev;
+    if (E.collide(g, "I", ie.rot, ie.px, 0)) return null;
+    py = E.dropY(g, "I", ie.rot, ie.px, 0);
+    ev = lockEvent(g, { piece: "I", rot: ie.rot, px: ie.px, py: py }, false, 0);
+    // 4 段消したあとまで調べる（屋根ごと下がって T の穴が床に着く形は勧めない）
+    //   消したあとに T の足が入る段が残らない形（A・B の形で井戸行が 4 段ちょうど）も勧めない
+    if (ev.event !== "tetris" || health(ev.grid, side).level === "broken" || !footOk(ev.grid, side)) return null;
+    return { kind: "tetris", cells: E.absCells("I", ie.rot, ie.px, py), rot: ie.rot, px: ie.px, py: py, score: 500 };
+  }
+
+  /* 先読み（lst_plan.js）用: 手順表の手・テトリス・土台だけを返す（総当たりはしないので速い）。T は扱わない。
+     table: 形が手順表にあるか。false のときの moves は土台（noBase のときは調べない）。 */
+  function sureMoves(g, side, piece, noBase) {
+    var k = cols(side), h0 = health(g, side, { noTuck: true }), m, tb;
+    if (piece === "T" || badCount(h0) || (h0.pockets.length && health(g, side).level === "broken")) return { table: true, moves: [] };
+    if (piece === "I" && (m = tetrisMove(g, side))) return { table: true, moves: [m] };
+    tb = recipeMoves(g, side, piece, surplus(g, side));
+    return tb ? { table: true, moves: tb } : { table: false, moves: noBase ? [] : baseMoves(g, side, k, piece, drops(g, piece)) };
+  }
+
   function advise(g, side, piece, opt) {
     var k = cols(side), max = (opt && opt.max) || 2, out = [], unit = {}, nx = ["L", "J", "S", "Z", "O", "I"], base = { slot: 300, fix: 250, roof: 120, fill: 120, level: 100 };
-    var i, ds, d, g2, h0, h2, s0, s2, ag0, ag2, at0, at2, p0, p2, sur, kind, score, ie, py, ev, sl, m0, m2, q, near, isSlot, tb, minP = -1;
+    var i, ds, d, g2, h0, h2, s0, s2, ag0, ag2, at0, at2, p0, p2, sur, kind, score, sl, m, m0, m2, q, near, isSlot, tb, minP = -1;
     if (piece === "T") {
       sl = tsdSlots(g, side);
       for (i = 0; i < sl.length; i++) out.push({ kind: sl[i].lines === 2 ? "tsd" : "tsd_wait", cells: sl[i].cells, rot: 2, px: k.W - 1, py: sl[i].py, entry: sl[i].entry, lines: sl[i].lines, missing: sl[i].missing, score: 400 + sl[i].lines });
@@ -602,18 +626,7 @@
     h0 = health(g, side, { noTuck: true });
     // 崩れているときは勧めない（まず直す）。ひさしの下の空きがあるときは、滑り込みで埋まるかまで調べて決める。
     if (badCount(h0) || (h0.pockets.length && ((opt && opt.health) || health(g, side)).level === "broken")) return out;
-    if (piece === "I") {
-      ie = L.spec(side, "Q", 0).iEntry;
-      if (!E.collide(g, "I", ie.rot, ie.px, 0)) {
-        py = E.dropY(g, "I", ie.rot, ie.px, 0);
-        ev = lockEvent(g, { piece: "I", rot: ie.rot, px: ie.px, py: py }, false, 0);
-        // 4 段消したあとまで調べる（屋根ごと下がって T の穴が床に着く形は勧めない）
-        //   消したあとに T の足が入る段が残らない形（A・B の形で井戸行が 4 段ちょうど）も勧めない
-        if (ev.event === "tetris" && health(ev.grid, side).level !== "broken" && footOk(ev.grid, side)) {
-          return [{ kind: "tetris", cells: E.absCells("I", ie.rot, ie.px, py), rot: ie.rot, px: ie.px, py: py, score: 500 }];
-        }
-      }
-    }
+    if (piece === "I" && (m = tetrisMove(g, side))) return [m];
     sur = surplus(g, side);
     tb = recipeMoves(g, side, piece, sur, opt && opt.next, opt && opt.hold);
     if (tb) return tb.slice(0, max);
@@ -914,6 +927,6 @@
 
   window.TT_LSTRULE = {
     health: health, afterTsd: afterTsd, tsdSlots: tsdSlots, recognize: recognize, surplus: surplus,
-    fillNeed: fillNeed, lockEvent: lockEvent, advise: advise, shape: unitSig, canon: canon, selfTest: selfTest
+    fillNeed: fillNeed, lockEvent: lockEvent, advise: advise, sureMoves: sureMoves, onTable: onTable, drops: drops, shape: unitSig, canon: canon, selfTest: selfTest
   };
 })();
