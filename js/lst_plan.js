@@ -331,7 +331,7 @@
         }
       }
       job.result = choose(job);
-    } catch (e) { if (e !== CUT) throw e; }
+    } catch (e) { if (e !== CUT) throw e; } finally { limit = Infinity; }   // 期限を残さない（run の外からの計算が途中で抜けないように）
     d = now() - t0; job.ms += d; if (d > job.slice) job.slice = d;
     return !!job.result;
   }
