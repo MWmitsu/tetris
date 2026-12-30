@@ -4672,7 +4672,7 @@
     if (LSTS.level === 4) {
       if (!LSTR) { flashHint("LST 実戦のデータを読み込めませんでした。ページを再読み込みしてください。", true); render(); return; }
       G.lst = { battle: true, fb: null, streak: 0, tsd: 0, tetris: 0, waste: 0, brokenAt: null, last: null, next: null };
-      G.lstNoted = -1; // つまずきを数え終えた手数（「戻す」で巻き戻さないよう G.lst の外に置く）
+      G.lstNoted = {}; // つまずきを数え終えた手（固定した数 → 1。「戻す」で巻き戻さないよう G.lst の外に置く）
       G.grid = lstBattleBoard();
       lstStatus();
       spawnFromQueue();
@@ -4809,17 +4809,18 @@
         return e[0] + "巡目・連続 " + e[1] + "・" + LSTN_TEXT[e[2]] + "（" + x + "）";
       }).join("\n");
   }
+  let lstNotesOk = true;   // 最後の保存ができたか。できないあいだは、手元の一覧を正とする
   let lstNotes = lstNotesLoad();
   let lstNotesText = lstNotesMake();
   function lstNotesSave() {
     lstNotesText = lstNotesMake();
-    try { localStorage.setItem(LSTN_KEY, JSON.stringify({ v: 1, log: lstNotes })); } catch (e) {}
+    try { localStorage.setItem(LSTN_KEY, JSON.stringify({ v: 1, log: lstNotes })); lstNotesOk = true; } catch (e) { lstNotesOk = false; }
   }
-  // 1 件残す。同じ局の同じ手数までは最初の 1 回だけ（「戻す」でやり直しても二重に数えない）。🎯 の ON/OFF とは関係なく残す。
+  // 1 件残す。同じ局の同じ手は最初の 1 回だけ（「戻す」でやり直しても二重に数えない）。🎯 の ON/OFF とは関係なく残す。
   function lstNote(code, streak, x) {
-    if (x == null || G.pieces <= G.lstNoted) return;
-    G.lstNoted = G.pieces;
-    try { localStorage.getItem(LSTN_KEY); lstNotes = lstNotesLoad(); } catch (e) {} // 別の画面が足した分を取り込んでから足す（保存が使えないときは手元の分に足す）
+    if (x == null || G.lstNoted[G.pieces]) return;
+    G.lstNoted[G.pieces] = 1;
+    if (lstNotesOk) try { localStorage.getItem(LSTN_KEY); lstNotes = lstNotesLoad(); } catch (e) {} // 別の画面が足した分を取り込んでから足す（保存が使えないときは手元の分に足す）
     lstNotes.push([Math.max(1, Math.ceil((G.pieces + (G.hold ? 1 : 0)) / 7)), streak, code, x]); // 何巡目 = 固定した数＋ホールド（この手までに配られた数）から
     lstNotes = lstNotes.slice(-LSTN_MAX);
     lstNotesSave();
@@ -4947,7 +4948,7 @@
         : h.holes.length ? (h.holes.some(function (c) { return LSTD.col(side, c[1]) < 5; }) ? "hu" : "hf") // col は左右の読み替え（2 回で元に戻る）なので、列 → 壁からの番号にも使える
         : h.deadArms.length ? "arm" : "step", G.lst.streak, G.lst.last);
     }
-    if (G.over && at == null) lstNote("over", G.lst.streak, B.sur);
+    if (G.over) lstNote("over", G.lst.streak, B.sur);
     B.fresh = (at != null && at === G.pieces);
     const slots = LSTR.tsdSlots(G.grid, side);
     if (slots.length) {
@@ -4955,8 +4956,9 @@
       B.slot = slots[0];
     }
     if (a && LSTS.guide) {
-      // T の穴に 2 段そろっている T は、いつでも「入れる」。崩れているときは先読みしない
-      const ready = a.piece === "T" && B.slot && B.slot.lines === 2;
+      // T の穴に 2 段そろっている T は「入れる」（入れると崩れるときだけ、先読みに任せる）。崩れているときは先読みしない
+      const ready = a.piece === "T" && B.slot && B.slot.lines === 2 &&
+        LSTR.health(LSTR.lockEvent(G.grid, { piece: "T", rot: 2, px: B.slot.entry.px, py: B.slot.py }, true, 0).grid, side).level !== "broken";
       if (LSTB.range !== "all" || ready || h.level === "broken" || !lstPlanStart(B, h)) lstBattleAdvise(B, h);
     }
     G.lstB = B;
@@ -4983,9 +4985,16 @@
       });
     };
     if (a.piece === "T") {
-      if (B.slot) { G.targetCells = B.slot.cells; if (B.slot.lines < 2) G.lstFill = B.slot.missing; }
-      // T の穴がまだ無い: T を反対側へ置くことになったときのために、土台用に空ける列を調べておく
-      else if (h.level !== "broken") scan();
+      // 黄色の枠は「いまのミノの置き場所」。2 段そろうまでは入れないので枠を出さず、足りないマス（水色）だけ出す
+      if (B.slot && B.slot.lines === 2) G.targetCells = B.slot.cells;
+      else {
+        if (B.slot) G.lstFill = B.slot.missing;
+        if (h.level !== "broken") {
+          // T の穴がまだ無い: T を反対側へ置くことになったときのために、土台用に空ける列を調べておく
+          if (!B.slot) scan();
+          if (G.canHold && G.hold !== "T") lstHoldCue(true);   // 文の「ホールドへ。」に合わせる
+        }
+      }
     } else if (h.level !== "broken") {
       B.adv = LSTR.advise(G.grid, side, a.piece, opt);
       if (B.adv[0]) G.targetCells = B.adv[0].cells;
@@ -4999,7 +5008,8 @@
   }
   const LSTB_KIND = {
     slot: "T の穴が完成", roof: "屋根", side: "T の土台", up: "底上げ", pre: "屋根の先置き・上級",
-    level: "あと 1 手で T の穴", fill: "外側の列を埋める", fix: "屋根の上を埋める", tetris: "テトリス", base: "LST の土台"
+    level: "あと 1 手で T の穴", fill: "外側の列を埋める", fix: "屋根の上を埋める", tetris: "テトリス", base: "LST の土台",
+    clean: "井戸側・穴を作らない置き方"
   };
   // 文は「結果 ｜ 案内」の 2 つ。スマホ幅では 4 行（全角 80 字ほど）に収める（あふれたら補足を外す）。
   function lstBattleHint() {
@@ -5020,11 +5030,11 @@
       const P = B.plan;
       if (B.wait) { /* 先読みの続きを計算中: 結果の文だけ出す（終わると作り直す） */ }
       else if (P && P.act === "hold") {
-        body = "【" + a.piece + "】ホールドへ" + (a.piece === "T" ? (B.slot ? "（段がそろうまで取っておく）" : "（T の穴ができるまで取っておく）") : "") + " → " +
+        body = "【" + a.piece + "】ホールドへ" + (a.piece === "T" ? (tOk ? "（いま入れると崩れます）" : B.slot ? "（段がそろうまで取っておく）" : "（T の穴ができるまで取っておく）") : "") + " → " +
           (P.kind === "tsd" ? "T を入れる番（点線の枠）。" : P.kind === "tetris" ? "I を井戸へ縦に → テトリス（点線の枠）。" : P.piece + " は点線の枠へ。");
         if (P.kind === "waste" && L.streak) ex.push([6, "連続は切れます。"]);
       } else if (P) {
-        body = "【" + a.piece + "】" + (P.kind === "waste" ? (B.slot ? "段がまだそろいません。" : "T の穴がまだありません。") + "黄色の枠へ（反対側）。"
+        body = "【" + a.piece + "】" + (P.kind === "waste" ? (tOk ? "T の穴に入れると崩れます。" : B.slot ? "段がまだそろいません。" : "T の穴がまだありません。") + "黄色の枠へ（反対側）。"
           : P.kind === "tetris" ? "井戸へ縦に → テトリス。"
           : "黄色の枠へ（" + (P.kind === "F" ? "反対側" + (B.fills ? "・T に足りない段" : "") : (P.kind === "base" && B.slot) ? "次の形の準備" : (LSTB_KIND[P.kind] || "おすすめ")) + "）。");
         if (P.kind === "waste" && L.streak) ex.push([6, "連続は切れます。"]);
@@ -5040,8 +5050,8 @@
       } else if (B.adv.length) {
         const m = B.adv[0];
         body = "【" + a.piece + "】" + (m.kind === "tetris" ? "井戸へ縦に → テトリス。" : "黄色の枠へ（" + ((m.kind === "base" && B.slot) ? "次の形の準備" : (LSTB_KIND[m.kind] || "おすすめ")) + "）。");
-      } else if (B.none) {
-        body = "【" + a.piece + "】穴を作らずに置ける場所が見つかりません。" + (G.history.length ? "↩" + (uk ? "(" + uk + ")" : "") + " で 1 手戻せます。" : "");
+      } else if (B.none && !B.keep) {
+        body = "【" + a.piece + "】おすすめの置き場所が見つかりません。" + (G.history.length ? "↩" + (uk ? "(" + uk + ")" : "") + " で 1 手戻せます。" : "");
       } else {
         // 井戸側に、いまのミノの置き場所の案が無い
         if (B.keep) body = "【" + a.piece + "】反対側へ。井戸寄り " + B.keep + " 列は空ける（" + B.baseBy.join("・") + " の土台用）。";
@@ -5052,7 +5062,7 @@
       }
       if (B.wait) { /* 計算中 */ }
       else if (B.level === "warn") ex.push([9, " ⚠ " + B.why + "。"]);
-      else if (!P && B.sur >= 2 && !(B.adv[0] && B.adv[0].kind === "up")) ex.push([3, " 余り " + B.sur + " 段（底上げしたい）。"]);
+      else if (!P && !(a.piece === "T" && tOk) && B.sur >= 2 && !(B.adv[0] && B.adv[0].kind === "up")) ex.push([3, " 余り " + B.sur + " 段（底上げしたい）。"]);
     } else if (B.level === "warn") body = "⚠ " + B.why + "。";
     // 案内 OFF で知らせることが無いとき: 欄を空にせず、表示の戻し方だけ書く
     if (a && !LSTS.guide && !body && !L.fb) { const gk = keyForAction("guide"); body = "置く場所の表示は OFF" + (gk ? "（" + gk + " で表示）" : "") + "。"; }
